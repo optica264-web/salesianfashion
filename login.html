@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0A0E17">
+  <title>Acceso · Salesian Fashion Week 2026</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Kaushan+Script&family=Playfair+Display:ital,wght@0,600;0,800;1,700&family=Poppins:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="assets/theme.css">
+  <link rel="stylesheet" href="assets/tw.css">
+  <!-- Si la página no logra arrancar (archivos desactualizados), avisa en pantalla en vez de quedar vacía -->
+  <script>
+    window.addEventListener('error', function (e) { if (!window.__errorCarga) window.__errorCarga = e.message || 'error'; });
+    setTimeout(function () {
+      if (window.__paginaLista) return;
+      var d = document.createElement('div');
+      d.style.cssText = 'position:fixed;left:16px;right:16px;bottom:16px;z-index:9999;background:#2a0a12;border:1px solid #ff2d55;color:#ffd0da;padding:16px 20px;border-radius:14px;font:15px/1.5 Poppins,system-ui,sans-serif;max-width:760px;margin:0 auto';
+      d.innerHTML = '<b style="color:#fff">⚠️ La página no pudo cargar.</b><br>1) Presiona <b>Ctrl + Shift + R</b>.<br>2) Si sigue igual, en tu carpeta faltan archivos actualizados (sobre todo los de <b>js/</b>): vuelve a copiarlos y ejecuta <b>firebase deploy</b>.' +
+        (window.__errorCarga ? '<br><small style="opacity:.75">Detalle técnico: ' + String(window.__errorCarga).replace(/</g, '&lt;') + '</small>' : '');
+      document.body.appendChild(d);
+    }, 6000);
+  </script>
+</head>
+<!-- =============================================================
+     LOGIN — Encargados de carrera, jurados y administradores.
+     Todos ingresan aquí; la plataforma los redirige según su rol.
+     NO hay registro público: solo el administrador crea cuentas
+     desde admin.html → Usuarios y entrega las credenciales.
+     ============================================================= -->
+<body class="fondo-gala min-h-[100svh]">
+  <canvas id="fx" aria-hidden="true"></canvas>
+  <div id="nav"></div>
+
+  <main class="capa max-w-md mx-auto px-5 py-10 sm:py-16">
+    <div class="text-center mb-8">
+      <p class="eyebrow">Acceso restringido</p>
+      <h1 class="font-display text-4xl mt-2"><span class="texto-oro">Backstage</span></h1>
+      <p class="text-white/60 text-sm mt-2">Encargados de carrera · Jurados · Organización</p>
+      <p class="text-white/40 text-xs mt-1">Acceso solo con credenciales entregadas por la organización</p>
+    </div>
+
+    <div class="card p-6 sm:p-8">
+      <!-- Ingresar -->
+      <form id="fIngresar" class="space-y-4" novalidate>
+        <div><label class="label" for="liEmail">Correo</label>
+          <input id="liEmail" type="email" class="input" autocomplete="email" placeholder="delegado@usalesiana.edu.bo" required></div>
+        <div><label class="label" for="liPass">Contraseña</label>
+          <input id="liPass" type="password" class="input" autocomplete="current-password" placeholder="••••••••" required></div>
+        <button class="btn btn-oro w-full mt-2" type="submit">Entrar al backstage</button>
+        <button id="btnOlvide" type="button" class="block mx-auto text-xs text-white/50 hover:text-oro2 mt-1">¿Olvidaste tu contraseña?</button>
+      </form>
+
+    </div>
+
+    <p class="text-center text-xs text-white/40 mt-6">¿Solo quieres votar? <a href="votar.html" class="text-oro2 underline underline-offset-4">Entra a la votación pública</a></p>
+  </main>
+
+  <script type="module">
+    window.__paginaLista = true; // solo se ejecuta si todos los archivos importados cargaron bien
+    import { montarNavbar, $, $$, toast } from './js/ui.js';
+    import { auth, db, CONFIG_LISTO, perfilDe, rutaPorRol, mensajeError } from './js/core.js';
+    import { polvoDorado } from './js/fx.js';
+    import { signInWithEmailAndPassword, sendPasswordResetEmail }
+      from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
+
+    montarNavbar('login.html');
+    polvoDorado($('#fx'), { cantidad: 40 });
+
+    // A dónde ir después de entrar (?next=panel.html) respetando el rol
+    const next = new URLSearchParams(location.search).get('next');
+    const destino = (rol) => {
+      const permitido = { admin: ['admin.html', 'panel.html', 'jurado.html', 'pantalla.html'], jurado: ['jurado.html'], encargado: ['panel.html'] }[rol] || [];
+      return next && permitido.includes(next) ? next : rutaPorRol(rol);
+    };
+
+    const ocupado = (form, on) => form.querySelectorAll('button,input').forEach((el) => (el.disabled = on));
+    const exigirConfig = () => { if (!CONFIG_LISTO) { toast('Primero configura Firebase en js/firebase-config.js', 'error'); return false; } return true; };
+
+    // ---- Ingresar ----
+    $('#fIngresar').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!exigirConfig()) return;
+      const email = $('#liEmail').value.trim(), pass = $('#liPass').value;
+      if (!email || !pass) return toast('Completa correo y contraseña.', 'error');
+      ocupado(e.target, true);
+      try {
+        const { user } = await signInWithEmailAndPassword(auth, email, pass);
+        const perfil = await perfilDe(user.uid);
+        if (!perfil) { // cuenta sin perfil: no fue creada por la organización
+          await auth.signOut();
+          throw new Error('Esta cuenta no está habilitada. Pide tus credenciales a la organización.');
+        }
+        if (perfil.rol === 'inactivo') { await auth.signOut(); throw new Error('Tu cuenta está desactivada. Contacta a la organización.'); }
+        toast(`Bienvenido/a, ${perfil.nombre}`);
+        location.replace(destino(perfil.rol));
+      } catch (err) { toast(mensajeError(err), 'error'); ocupado(e.target, false); }
+    });
+
+    // ---- Recuperar contraseña ----
+    $('#btnOlvide').onclick = async () => {
+      if (!exigirConfig()) return;
+      const email = $('#liEmail').value.trim();
+      if (!email) return toast('Escribe tu correo arriba y vuelve a tocar aquí.', 'info');
+      try { await sendPasswordResetEmail(auth, email); toast('Te enviamos un correo para restablecer tu contraseña.'); }
+      catch (err) { toast(mensajeError(err), 'error'); }
+    };
+  </script>
+</body>
+</html>

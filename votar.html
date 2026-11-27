@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0A0E17">
+  <title>Vota en vivo · Salesian Fashion Week 2026</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Kaushan+Script&family=Playfair+Display:ital,wght@0,600;0,800;1,700&family=Poppins:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="assets/theme.css">
+  <link rel="stylesheet" href="assets/tw.css">
+  <!-- Si la página no logra arrancar (archivos desactualizados), avisa en pantalla en vez de quedar vacía -->
+  <script>
+    window.addEventListener('error', function (e) { if (!window.__errorCarga) window.__errorCarga = e.message || 'error'; });
+    setTimeout(function () {
+      if (window.__paginaLista) return;
+      var d = document.createElement('div');
+      d.style.cssText = 'position:fixed;left:16px;right:16px;bottom:16px;z-index:9999;background:#2a0a12;border:1px solid #ff2d55;color:#ffd0da;padding:16px 20px;border-radius:14px;font:15px/1.5 Poppins,system-ui,sans-serif;max-width:760px;margin:0 auto';
+      d.innerHTML = '<b style="color:#fff">⚠️ La página no pudo cargar.</b><br>1) Presiona <b>Ctrl + Shift + R</b>.<br>2) Si sigue igual, en tu carpeta faltan archivos actualizados (sobre todo los de <b>js/</b>): vuelve a copiarlos y ejecuta <b>firebase deploy</b>.' +
+        (window.__errorCarga ? '<br><small style="opacity:.75">Detalle técnico: ' + String(window.__errorCarga).replace(/</g, '&lt;') + '</small>' : '');
+      document.body.appendChild(d);
+    }, 6000);
+  </script>
+</head>
+<!-- =============================================================
+     VOTACIÓN DEL PÚBLICO (se abre desde el QR de la pantalla)
+     - Al terminar cada categoría, la organización abre su votación
+       y cada persona elige a SU FAVORITO (1 voto por categoría).
+     - Puede cambiar su elección mientras la votación siga abierta.
+     - Diseñada para cientos de celulares: escucha un solo documento
+       liviano (config/votacion) y cada voto es independiente.
+     ============================================================= -->
+<body class="fondo-gala min-h-[100svh] pb-28">
+  <canvas id="fx" aria-hidden="true"></canvas>
+  <div id="nav"></div>
+
+  <main class="capa max-w-xl mx-auto px-4 py-6 sm:py-10">
+    <div class="text-center mb-5">
+      <p class="eyebrow">Votación del público</p>
+      <h1 class="font-display text-3xl sm:text-4xl mt-1"><span class="texto-oro">Elige a tu favorito</span></h1>
+      <div id="misVotos" class="flex justify-center flex-wrap gap-2 mt-4"></div>
+    </div>
+
+    <section id="zona"></section>
+
+  </main>
+
+  <!-- Barra fija para confirmar -->
+  <div id="barra" class="hidden fixed bottom-0 inset-x-0 z-40 p-4 bg-noche/95 backdrop-blur border-t border-oro/20">
+    <div class="max-w-xl mx-auto">
+      <button id="btnVotar" class="btn btn-oro w-full text-lg py-4"></button>
+      <p id="notaEnvio" class="hidden text-center text-xs text-amber-300 mt-2">Señal lenta: no cierres la página, tu voto se enviará solo.</p>
+    </div>
+  </div>
+
+  <script type="module">
+    window.__paginaLista = true; // solo se ejecuta si todos los archivos importados cargaron bien
+    import { montarNavbar, CATEGORIAS, $, $$, esc, categoria, toast, iniciales } from './js/ui.js';
+    import { auth, db, usuarioActual, mensajeError, escucharVotacion } from './js/core.js';
+    import { polvoDorado, explosionConfeti } from './js/fx.js';
+    import { signInAnonymously } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
+    import { doc, getDoc, setDoc, serverTimestamp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+
+    montarNavbar('votar.html');
+    polvoDorado($('#fx'), { cantidad: 30 });
+
+    let uid = null, votacion = { categoria: null, candidatos: [] };
+    let misVotos = {};            // categoria -> participanteId
+    let seleccion = null, cambiando = false, enviando = false;
+
+    // ---------- Sesión anónima: cada dispositivo es un votante ----------
+    if (auth) {
+      try { const u = await usuarioActual(); uid = (u || (await signInAnonymously(auth)).user).uid; }
+      catch (e) { toast(mensajeError(e), 'error', 6000); }
+    }
+    // Mis votos anteriores (3 lecturas en total, una por categoría)
+    try { misVotos = JSON.parse(localStorage.getItem('sfw-votos') || '{}'); } catch {}
+    if (db && uid) {
+      await Promise.all(CATEGORIAS.map(async (c) => {
+        try { const s = await getDoc(doc(db, 'votosCategoria', `${c.id}_${uid}`)); if (s.exists()) misVotos[c.id] = s.data().participanteId; }
+        catch {}
+      }));
+    }
+    const guardarLocal = () => { try { localStorage.setItem('sfw-votos', JSON.stringify(misVotos)); } catch {} };
+
+    // ---------- Indicadores "ya votaste" ----------
+    function pintarMisVotos() {
+      $('#misVotos').innerHTML = CATEGORIAS.map((c) => {
+        const ok = !!misVotos[c.id], abierta = votacion.categoria === c.id;
+        return `<span class="chip !py-1.5 !text-xs ${ok ? '!border-oro/70 !text-oro2' : abierta ? '!border-neonr/70 !text-[#ff8da1]' : 'opacity-60'}">
+          ${c.icono} ${ok ? '✓ Votaste' : abierta ? '● Abierta' : 'Pendiente'}</span>`;
+      }).join('');
+    }
+
+    const imgCand = (c, clases) => c.mini
+      ? `<img src="${c.mini}" alt="" class="${clases} object-cover">`
+      : `<div class="${clases} grid place-items-center font-display text-3xl text-oro/70 bg-oro/5">${esc(iniciales(c.nombre))}</div>`;
+
+    // ---------- Zona principal ----------
+    function pintar() {
+      pintarMisVotos();
+      const cat = votacion.categoria ? categoria(votacion.categoria) : null;
+      const cands = votacion.candidatos || [];
+      const barra = $('#barra');
+
+      // Votación cerrada
+      if (!cat || !cands.length) {
+        barra.classList.add('hidden');
+        $('#zona').innerHTML = `<div class="card p-7 text-center">
+          <div class="text-5xl mb-3 animate-pulse">✨</div>
+          <p class="font-display text-2xl">La votación se abre al terminar cada categoría</p>
+          <p class="text-white/60 text-sm mt-2">Deja esta página abierta: se activará sola cuando sea el momento de votar.</p></div>`;
+        return;
+      }
+
+      const elegido = misVotos[cat.id] && cands.find((c) => c.id === misVotos[cat.id]);
+      // Ya votó (y no está cambiando)
+      if (elegido && !cambiando) {
+        barra.classList.add('hidden');
+        $('#zona').innerHTML = `<div class="card p-7 text-center">
+          <span class="badge badge-confirmado">✓ Voto registrado</span>
+          <p class="text-oro2 mt-4 text-sm font-semibold">${cat.icono} Mejor ${esc(cat.nombre)}</p>
+          ${imgCand(elegido, 'mx-auto mt-3 w-36 h-48 rounded-2xl border-2 border-oro/70')}
+          <p class="font-display text-2xl mt-3">${esc(elegido.nombre)}</p>
+          <p class="text-white/55 text-sm">${esc(elegido.carrera)}</p>
+          <button id="btnCambiar" class="btn btn-ghost btn-sm mt-5">Cambiar mi voto</button>
+</div>`;
+        $('#btnCambiar').onclick = () => { cambiando = true; seleccion = elegido.id; pintar(); };
+        return;
+      }
+
+      // Elegir
+      $('#zona').innerHTML = `
+        <div class="text-center mb-4">
+          <span class="badge badge-vivo pulso">Votación abierta</span>
+          <h2 class="font-display text-3xl mt-3">${cat.icono} Mejor ${esc(cat.nombre)}</h2>
+          <p class="text-white/60 text-sm mt-1">Toca a tu favorito y confirma abajo.</p>
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
+          ${cands.map((c) => `
+            <button data-id="${c.id}" class="cand text-left rounded-2xl p-2 border-2 transition ${seleccion === c.id ? 'border-oro bg-oro/15 shadow-[0_0_25px_rgba(212,175,55,.45)]' : 'border-white/10 bg-black/30'}">
+              <div class="relative">${imgCand(c, 'w-full aspect-[3/4] rounded-xl')}
+                ${seleccion === c.id ? '<span class="absolute top-2 right-2 w-8 h-8 rounded-full bg-oro text-noche grid place-items-center font-bold">✓</span>' : ''}</div>
+              <p class="font-semibold mt-2 leading-tight text-sm">${esc(c.nombre)}</p>
+              <p class="text-[11px] text-white/50 truncate">${esc(c.carrera)}</p>
+            </button>`).join('')}
+        </div>
+        ${cambiando ? '<button id="btnNoCambiar" class="block mx-auto mt-4 text-xs text-white/50 underline">Mantener mi voto anterior</button>' : ''}`;
+      $$('.cand').forEach((b) => (b.onclick = () => { seleccion = b.dataset.id; pintar(); navigator.vibrate?.(15); }));
+      $('#btnNoCambiar')?.addEventListener('click', () => { cambiando = false; pintar(); });
+
+      const sel = cands.find((c) => c.id === seleccion);
+      barra.classList.remove('hidden');
+      const btn = $('#btnVotar');
+      btn.disabled = !sel || enviando;
+      btn.textContent = enviando ? 'Enviando tu voto…' : sel ? `Votar por ${sel.nombre}` : 'Elige a tu favorito';
+    }
+
+    // ---------- Enviar voto ----------
+    $('#btnVotar').onclick = async () => {
+      const cat = votacion.categoria, pid = seleccion;
+      if (!cat || !pid || enviando) return;
+      if (!db || !uid) return toast('Modo demostración: configura Firebase para votar.', 'info');
+      enviando = true; pintar();
+      const aviso = setTimeout(() => $('#notaEnvio').classList.remove('hidden'), 6000);
+      try {
+        // ID fijo = categoria_uid → una sola persona, un solo voto por categoría
+        await setDoc(doc(db, 'votosCategoria', `${cat}_${uid}`), { categoria: cat, participanteId: pid, uid, fecha: serverTimestamp() });
+        misVotos[cat] = pid; guardarLocal();
+        cambiando = false; seleccion = null;
+        explosionConfeti(2200); navigator.vibrate?.(60);
+        toast('¡Voto registrado!');
+      } catch (e) {
+        toast(e.code === 'permission-denied' ? 'La votación de esta categoría ya se cerró.' : mensajeError(e), 'error', 5000);
+      } finally {
+        clearTimeout(aviso); $('#notaEnvio').classList.add('hidden');
+        enviando = false; pintar();
+      }
+    };
+
+    // ---------- Tiempo real: un solo documento liviano ----------
+    escucharVotacion((v) => {
+      const cambioCat = v.categoria !== votacion.categoria;
+      votacion = v;
+      if (cambioCat) { seleccion = null; cambiando = false; if (v.categoria) { scrollTo({ top: 0, behavior: 'smooth' }); } }
+      pintar();
+    });
+  </script>
+</body>
+</html>

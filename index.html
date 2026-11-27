@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
+  <title>Salesian Fashion Week 2026 · Universidad Salesiana de Bolivia</title>
+  <meta name="description" content="Tu estilo, tus reglas, tu identidad. Gala inter-carreras de la Universidad Salesiana de Bolivia.">
+  <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Kaushan+Script&family=Playfair+Display:ital,wght@0,600;0,800;1,700&family=Poppins:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="assets/theme.css">
+  <link rel="stylesheet" href="assets/tw.css">
+  <!-- Si la página no logra arrancar (archivos desactualizados), avisa en pantalla en vez de quedar vacía -->
+  <script>
+    window.addEventListener('error', function (e) { if (!window.__errorCarga) window.__errorCarga = e.message || 'error'; });
+    setTimeout(function () {
+      if (window.__paginaLista) return;
+      var d = document.createElement('div');
+      d.style.cssText = 'position:fixed;left:16px;right:16px;bottom:16px;z-index:9999;background:#2a0a12;border:1px solid #ff2d55;color:#ffd0da;padding:16px 20px;border-radius:14px;font:15px/1.5 Poppins,system-ui,sans-serif;max-width:760px;margin:0 auto';
+      d.innerHTML = '<b style="color:#fff">⚠️ La página no pudo cargar.</b><br>1) Presiona <b>Ctrl + Shift + R</b>.<br>2) Si sigue igual, en tu carpeta faltan archivos actualizados (sobre todo los de <b>js/</b>): vuelve a copiarlos y ejecuta <b>firebase deploy</b>.' +
+        (window.__errorCarga ? '<br><small style="opacity:.75">Detalle técnico: ' + String(window.__errorCarga).replace(/</g, '&lt;') + '</small>' : '');
+      document.body.appendChild(d);
+    }, 6000);
+  </script>
+</head>
+<!-- =============================================================
+     PORTADA — la ve todo el mundo al entrar (público, encargados
+     y jurados). No usa Firebase: carga instantánea.
+     ============================================================= -->
+<body class="bg-black text-white overflow-x-hidden">
+  <canvas id="fx" aria-hidden="true"></canvas>
+
+  <main class="capa min-h-[100svh] flex flex-col items-center justify-center text-center px-6 py-10">
+    <p class="text-sm sm:text-base tracking-[.1em] text-white/90 font-medium">Universidad Salesiana de Bolivia</p>
+
+    <h1 class="titulo-neon mt-1 text-[18.5vw] sm:text-8xl md:text-[7rem] select-none" aria-label="Salesian Fashion Week">
+      <span class="block">Salesian</span>
+      <span class="block -mt-1">Fashion</span>
+      <span class="block -mt-1">Week</span>
+    </h1>
+
+    <div class="badge-fecha mt-3 text-lg sm:text-xl">Noviembre 2026</div>
+
+    <p class="mt-6 italic text-white/90 text-base sm:text-lg">Tu estilo, tus reglas, tu identidad.</p>
+
+    <div class="mt-6 flex flex-wrap justify-center gap-2.5 max-w-md">
+      <span class="chip">🎩 Día del Sombrero</span>
+      <span class="chip">🎭 Cosplay</span>
+      <span class="chip">🧥 Tribus Urbanas</span>
+    </div>
+
+    <a href="gala.html" class="btn-amarillo mt-10 w-full max-w-sm text-xl py-5">Abrir e inscribirme</a>
+
+    <div class="mt-5 grid grid-cols-2 gap-3 w-full max-w-sm">
+      <a href="votar.html" class="chip justify-center py-3 text-sm">
+        <span class="w-2 h-2 rounded-full bg-neonr animate-pulse"></span> Votar en vivo
+      </a>
+      <a href="login.html" class="chip justify-center py-3 text-sm">🔐 Encargados y jurados</a>
+    </div>
+
+    <p class="mt-7 text-white/65 text-sm">Elige tu categoría y atrévete a brillar</p>
+  </main>
+
+  <script type="module">
+    window.__paginaLista = true; // solo se ejecuta si todos los archivos importados cargaron bien
+    import { fuegosArtificiales } from './js/fx.js';
+    fuegosArtificiales(document.getElementById('fx'));
+  </script>
+</body>
+</html>

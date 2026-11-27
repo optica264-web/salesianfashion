@@ -1,0 +1,693 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#0A0E17">
+  <title>Pantalla en vivo · Salesian Fashion Week 2026</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Kaushan+Script&family=Playfair+Display:ital,wght@0,600;0,800;1,700&family=Poppins:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="assets/theme.css">
+  <link rel="stylesheet" href="assets/tw.css">
+  <!-- Si la página no logra arrancar (archivos desactualizados), avisa en pantalla en vez de quedar vacía -->
+  <script>
+    window.addEventListener('error', function (e) { if (!window.__errorCarga) window.__errorCarga = e.message || 'error'; });
+    setTimeout(function () {
+      if (window.__paginaLista) return;
+      var d = document.createElement('div');
+      d.style.cssText = 'position:fixed;left:16px;right:16px;bottom:16px;z-index:9999;background:#2a0a12;border:1px solid #ff2d55;color:#ffd0da;padding:16px 20px;border-radius:14px;font:15px/1.5 Poppins,system-ui,sans-serif;max-width:760px;margin:0 auto';
+      d.innerHTML = '<b style="color:#fff">⚠️ La página no pudo cargar.</b><br>1) Presiona <b>Ctrl + Shift + R</b>.<br>2) Si sigue igual, en tu carpeta faltan archivos actualizados (sobre todo los de <b>js/</b>): vuelve a copiarlos y ejecuta <b>firebase deploy</b>.' +
+        (window.__errorCarga ? '<br><small style="opacity:.75">Detalle técnico: ' + String(window.__errorCarga).replace(/</g, '&lt;') + '</small>' : '');
+      document.body.appendChild(d);
+    }, 6000);
+  </script>
+</head>
+<!-- =============================================================
+     PANTALLA GIGANTE (TV / proyector del escenario)
+     - Participante en escena con su foto, tiempo y música
+     - Orden de salida de la pasarela + QR para votar
+     - Votación abierta: candidatos y contador de votos (sin mostrar quién gana)
+     - Los resultados NO se muestran: se revelan en la ceremonia de premiación
+     Tecla F = pantalla completa.
+     ============================================================= -->
+<body class="fondo-gala">
+  <canvas id="fx" aria-hidden="true"></canvas>
+
+  <!-- Todo se escala con el alto de la pantalla: cabe completo en TV, proyector o laptop, sin scroll -->
+  <div class="capa tv">
+    <header class="flex items-center justify-between gap-4 shrink-0">
+      <div class="flex items-center gap-[1.5vw] min-w-0">
+        <h1 class="titulo-neon tv-titulo whitespace-nowrap">Salesian Fashion Week</h1>
+        <span class="badge-fecha tv-chico max-md:!hidden">Noviembre 2026</span>
+      </div>
+      <div class="flex items-center gap-2 shrink-0">
+        <span id="estadoVoto" class="badge"></span>
+        <span id="modoAuto" class="hidden badge badge-abierto" title="Esta pantalla cambia sola de participante y reproduce las pistas">⚙️ Automática</span>
+        <button id="btnAudio" class="btn btn-ghost btn-sm">🔇 Activar sonido</button>
+        <span id="reloj" class="font-display tv-texto text-oro tabular-nums max-md:!hidden"></span>
+        <button id="btnFull" class="btn btn-ghost btn-sm" title="Pantalla completa (F)">⛶</button>
+      </div>
+    </header>
+
+    <main class="tv-main">
+      <section id="escena" class="card tv-panel relative flex p-[3vh]"></section>
+      <aside id="lateral" class="tv-panel flex flex-col gap-[2vh]"></aside>
+    </main>
+  </div>
+
+  <!-- ===== CEREMONIA DE PREMIACIÓN (la controla ceremonia.html) ===== -->
+  <div id="cer" class="hidden fixed inset-0 z-[60] overflow-hidden">
+    <canvas id="cerFx"></canvas>
+    <div class="cer-luces absolute inset-0"></div>
+    <div id="cerEscena" class="relative h-full flex flex-col items-center justify-center px-6"></div>
+    <button id="btnAudioCer" class="hidden absolute top-4 right-4 z-[70] btn btn-ghost btn-sm">🔇 Toca para activar el sonido</button>
+  </div>
+
+  <!-- Podio de ganadores -->
+  <div id="podio" class="hidden fixed inset-0 z-50 bg-noche/95 backdrop-blur-md overflow-auto p-6 lg:p-10"></div>
+
+  <script type="module">
+    window.__paginaLista = true; // solo se ejecuta si todos los archivos importados cargaron bien
+    import { CATEGORIAS, $, esc, categoria, fmtNum, calcularRanking, htmlRanking, animarNumero, iniciales, contarVotos } from './js/ui.js';
+    import { db, escucharEvento, escucharVotacion, fotoDe, descargarPista, precargarPistas, usuarioActual, perfilDe } from './js/core.js';
+    import { restanteDe, duracionPara, fmtReloj, crearMotor, abrirVotacionCategoria } from './js/pasarela.js';
+    import { polvoDorado, explosionConfeti, fuegosArtificiales } from './js/fx.js';
+    import { construirPasos, ordenNominados } from './js/ceremonia.js';
+    import { activarAudio, audioActivo, redoble, platillo, whoosh, campana, fanfarria, estallido } from './js/sonido.js';
+    import { collection, doc, onSnapshot, query, where } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+
+    polvoDorado($('#fx'), { cantidad: 90 });
+
+    const urlVoto = new URL('votar.html', location.href).href;
+    const qr = (size) => `https://api.qrserver.com/v1/create-qr-code/?size=${size}x${size}&margin=8&data=${encodeURIComponent(urlVoto)}`;
+
+    let evento = {}, participantes = [], calificaciones = [], votosPrevios = {}, pidPintado = null, confetiLoop = null;
+    let votos = [], votacion = { categoria: null, candidatos: [] };
+
+    // Reloj y pantalla completa
+    setInterval(() => ($('#reloj').textContent = new Date().toLocaleTimeString('es-BO', { hour: '2-digit', minute: '2-digit' })), 1000);
+    const full = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen());
+    $('#btnFull').onclick = full;
+    addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 'f') full(); });
+
+    // =============================================================
+    //  ESCENA (izquierda) + LATERAL (derecha)
+    //  Solo se redibujan cuando cambia lo que se muestra (participante,
+    //  votación, orden). El reloj, la barra y el contador de votos se
+    //  actualizan aparte, sin mover nada de lugar.
+    //  Los resultados (ranking, notas del jurado) NUNCA se muestran aquí.
+    // =============================================================
+    let clavePintada = '';
+    const tarjetaQR = (titulo, grande = false) => `
+      <div class="card flex flex-col items-center justify-center text-center p-[2.5vh] ${grande ? 'flex-1 min-h-0' : 'shrink-0'}">
+        <div class="bg-white p-[1vh] rounded-[1.6vh] shadow-[0_0_40px_rgba(212,175,55,.35)]">
+          <img src="${qr(400)}" alt="QR para votar" class="${grande ? 'tv-qr-grande' : 'tv-qr'} block">
+        </div>
+        <p class="font-semibold text-oro2 tv-texto mt-[1.4vh]">${titulo}</p>
+        <p class="tv-chico text-white/45 break-all mt-[.4vh] max-w-full">${esc(urlVoto.replace(/^https?:\/\//, ''))}</p>
+      </div>`;
+
+    /** Mejor cuadrícula para que N tarjetas 3:4 quepan en W×H sin scroll. */
+    function mejorGrilla(n, W, H) {
+      let mejor = { cols: 1, rows: n, lado: 0 };
+      const reserva = Math.max(36, innerHeight * 0.058) + innerHeight * 0.014; // nombre + carrera + separación
+      for (let cols = 1; cols <= n; cols++) {
+        const rows = Math.ceil(n / cols);
+        const celdaW = W / cols, celdaH = H / rows - reserva;
+        const ancho = Math.min(celdaW * 0.9, celdaH * 0.75);
+        if (ancho > mejor.lado) mejor = { cols, rows, lado: ancho };
+      }
+      return mejor;
+    }
+
+    function modoActual() {
+      if (votacion.categoria) return { modo: 'votacion', cat: votacion.categoria };
+      const p = participantes.find((x) => x.id === evento.enEscena);
+      if (p) return { modo: 'escena', p };
+      return { modo: 'espera' };
+    }
+
+    function pintarEscena(forzar = false) {
+      const abierta = votacion.categoria;
+      const ev = $('#estadoVoto');
+      ev.textContent = abierta ? `Votación abierta · ${categoria(abierta).nombre}` : 'Votación cerrada';
+      ev.className = `badge pulso ${abierta ? 'badge-vivo' : 'badge-pendiente'}`;
+
+      const m = modoActual();
+      const clave = JSON.stringify([
+        m.modo, m.cat, m.p?.id, m.p?.nombre, m.p?.presentacion, m.p?.fotoV, m.p?.tieneFoto,
+        (votacion.candidatos || []).length, pas?.activa, pas?.indice, pas?.orden?.length, pas?.terminada, pas?.categoria,
+      ]);
+      if (clave !== clavePintada || forzar) {
+        clavePintada = clave;
+        if (m.modo === 'votacion') pintarVotacion(m.cat);
+        else if (m.modo === 'escena') pintarParticipante(m.p);
+        else pintarEspera();
+      }
+      actualizarContador();
+    }
+
+    function pintarParticipante(p) {
+      const c = categoria(p.categoria);
+      $('#escena').innerHTML = `
+        <div class="flex gap-[2.5vw] w-full h-full min-h-0">
+          ${p.tieneFoto ? `<div class="h-full shrink-0">
+            <img id="fotoEscena" alt="" class="h-full aspect-[3/4] object-cover rounded-[2.2vh] border-2 border-oro/70 shadow-[0_0_70px_rgba(212,175,55,.4)] opacity-0 transition-opacity duration-700">
+          </div>` : ''}
+          <div class="flex-1 min-w-0 flex flex-col justify-center">
+            <div class="flex flex-wrap items-center gap-3">
+              <span class="badge badge-vivo pulso">En escena</span>
+              <span class="text-oro2 font-semibold tv-texto">${c.icono} ${esc(c.nombre)}</span>
+            </div>
+            <h2 class="font-display tv-nombre mt-[2.2vh] break-words tv-recorte-3">${esc(p.nombre)}</h2>
+            ${p.presentacion ? `<p class="italic tv-texto text-white/80 mt-[1vh] tv-recorte-2">«${esc(p.presentacion)}»</p>` : ''}
+            <p class="tv-texto text-white/55 mt-[1.2vh] truncate">${esc(p.carrera)}</p>
+            <div id="pasInfo" class="mt-[4.5vh] invisible">
+              <p id="pasEtiqueta" class="tv-chico uppercase tracking-[.3em] text-white/45">Tiempo</p>
+              <div class="flex items-center gap-[1.6vw]">
+                <p id="pasReloj" class="font-display tv-reloj text-oro">0:00</p>
+                <div class="flex-1 barra" style="height:1vh"><span id="pasBarra" style="width:0%;transition:none"></span></div>
+              </div>
+            </div>
+          </div>
+        </div>`;
+      if (p.tieneFoto) fotoDe(p.id, p.fotoV || 0).then((src) => {
+        const im = $('#fotoEscena');
+        if (im && src) { im.onload = () => im.classList.remove('opacity-0'); im.src = src; }
+      });
+      pintarLateral();
+      actualizarReloj();
+    }
+
+    function pintarEspera() {
+      const terminada = pas?.terminada && pas?.categoria ? categoria(pas.categoria) : null;
+      $('#escena').innerHTML = `
+        <div class="m-auto text-center px-[2vw]">
+          <p class="eyebrow tv-chico">Universidad Salesiana de Bolivia</p>
+          ${terminada
+            ? `<p class="font-display tv-nombre mt-[2vh]"><span class="texto-oro">${terminada.icono} ${esc(terminada.nombre)}</span><br><span class="italic">¡pasarela completa!</span></p>
+               <p class="tv-texto text-white/65 mt-[2vh]">En instantes, la votación del público.</p>`
+            : `<p class="font-display tv-nombre mt-[2vh]"><span class="texto-oro">La pasarela</span><br><span class="italic">está por comenzar</span></p>
+               <p class="tv-texto text-white/65 mt-[2vh]">Tu estilo, tus reglas, tu identidad.</p>`}
+          <div class="flex flex-wrap justify-center gap-[1vw] mt-[4vh]">
+            ${CATEGORIAS.map((k) => `<span class="chip tv-texto">${k.icono} ${k.nombre}</span>`).join('')}
+          </div>
+        </div>`;
+      pintarLateral();
+    }
+
+    /** Votación abierta: candidatos (sin conteos individuales) + QR y contador en el lateral. */
+    function pintarVotacion(cat) {
+      const c = categoria(cat);
+      const cands = votacion.candidatos || [];
+      $('#escena').innerHTML = `
+        <div class="flex flex-col w-full h-full min-h-0">
+          <div class="text-center shrink-0">
+            <span class="badge badge-vivo pulso">Votación abierta</span>
+            <p class="font-display tv-titulo mt-[1vh]">Vota por el mejor <span class="texto-oro">${c.icono} ${esc(c.nombre)}</span></p>
+          </div>
+          <div id="gridCand" class="flex-1 min-h-0 mt-[2vh] overflow-hidden"></div>
+        </div>`;
+      const box = $('#gridCand');
+      const celular = innerWidth < 768 || innerWidth / innerHeight < 0.8;
+      const g = celular
+        ? { cols: 2, lado: (box.clientWidth - 12) / 2 }   // en celular: 2 columnas y se desplaza
+        : mejorGrilla(Math.max(1, cands.length), box.clientWidth, box.clientHeight);
+      box.style.cssText = `display:grid;gap:1.4vh 1vw;justify-content:center;align-content:center;grid-template-columns:repeat(${g.cols},${Math.floor(g.lado)}px)`;
+      box.innerHTML = cands.map((k) => `
+        <div class="min-w-0 text-center">
+          ${k.mini ? `<img src="${k.mini}" alt="" class="w-full aspect-[3/4] object-cover rounded-[1.2vh] border border-oro/40">`
+            : `<div class="w-full aspect-[3/4] rounded-[1.2vh] border border-oro/30 grid place-items-center font-display text-oro/60" style="font-size:${Math.floor(g.lado / 3)}px">${esc(iniciales(k.nombre))}</div>`}
+          <p class="tv-chico font-semibold mt-[.5vh] truncate">${esc(k.nombre)}</p>
+          <p class="tv-chico text-white/45 truncate" style="font-size:.85em">${esc(k.carrera)}</p>
+        </div>`).join('');
+      pintarLateral();
+    }
+
+    /** Columna derecha: orden de salida / QR / contador de votos. */
+    function pintarLateral() {
+      const lat = $('#lateral');
+      if (votacion.categoria) {
+        lat.innerHTML = `
+          <div class="card flex-1 min-h-0 flex flex-col items-center justify-center text-center p-[2.5vh]">
+            <p class="font-display tv-titulo">¡Escanea y vota!</p>
+            <div class="bg-white p-[1vh] rounded-[1.6vh] shadow-[0_0_60px_rgba(212,175,55,.45)] mt-[2vh]">
+              <img src="${qr(500)}" alt="QR para votar" class="tv-qr-grande block"></div>
+            <p class="tv-chico text-white/50 break-all mt-[1vh]">${esc(urlVoto.replace(/^https?:\/\//, ''))}</p>
+            <div id="cajaVotos" class="relative mt-[3vh]">
+              <p id="nVotos" class="font-display tv-reloj text-oro">0</p>
+              <p class="tv-chico uppercase tracking-[.3em] text-white/50">votos recibidos</p>
+            </div>
+          </div>`;
+        votosPrevios[votacion.categoria] = votos.filter((v) => v.categoria === votacion.categoria).length;
+        $('#nVotos').dataset.v = 0;
+        return;
+      }
+      if (pas?.activa && pas.orden?.length) {
+        const cat = categoria(pas.categoria);
+        const desde = Math.max(0, pas.indice);
+        const lista = pas.orden.slice(desde, desde + 4); // actual + 3 siguientes (siempre caben)
+        lat.innerHTML = `
+          <div class="card flex-1 min-h-0 flex flex-col p-[2.5vh] overflow-hidden">
+            <div class="flex items-baseline justify-between gap-2 shrink-0">
+              <p class="font-display tv-texto text-oro2">${cat.icono} ${esc(cat.nombre)}</p>
+              <p class="tv-chico text-white/50 tabular-nums">${pas.indice + 1} de ${pas.orden.length}</p>
+            </div>
+            <p class="tv-chico uppercase tracking-[.3em] text-white/40 mt-[1.2vh] shrink-0">Orden de salida</p>
+            <ol class="mt-[1vh] flex-1 min-h-0 flex flex-col gap-[1vh] overflow-hidden">
+              ${lista.map((id, i) => {
+                const q = participantes.find((x) => x.id === id);
+                const ahora = i === 0;
+                return `<li class="flex items-center gap-[1vw] rounded-[1.2vh] px-[1vw] py-[1vh] ${ahora ? 'bg-oro/15 border border-oro/50' : 'bg-black/25'}">
+                  <span class="tv-chico w-[2.2em] text-center ${ahora ? 'text-oro2' : 'text-white/40'} tabular-nums">${desde + i + 1}</span>
+                  <span class="flex-1 min-w-0"><span class="block tv-texto truncate ${ahora ? 'font-semibold' : 'text-white/80'}">${esc(q?.nombre || '—')}</span>
+                    <span class="block tv-chico text-white/45 truncate">${esc(q?.carrera || '')}</span></span>
+                  ${ahora ? '<span class="badge badge-vivo !text-[1.3vh]">Ahora</span>' : i === 1 ? '<span class="tv-chico text-white/50">Sigue</span>' : ''}
+                </li>`;
+              }).join('')}
+            </ol>
+          </div>
+          ${tarjetaQR('Al terminar la categoría, ¡vota aquí!')}`;
+        return;
+      }
+      lat.innerHTML = tarjetaQR('Escanea y deja la página abierta para votar', true);
+    }
+
+    /** Contador de votos (+1) sin redibujar la pantalla. */
+    function actualizarContador() {
+      const cat = votacion.categoria;
+      if (!cat || !$('#nVotos')) return;
+      const total = votos.filter((v) => v.categoria === cat).length;
+      const nuevos = total - (votosPrevios[cat] ?? total);
+      for (let i = 0; i < Math.min(nuevos, 10); i++) setTimeout(() => flotante('+1'), i * 110);
+      votosPrevios[cat] = total;
+      animarNumero($('#nVotos'), total);
+    }
+
+    function flotante(txt) {
+      const caja = $('#cajaVotos'); if (!caja) return;
+      const s = document.createElement('span');
+      s.className = 'flotante tv-titulo'; s.textContent = txt;
+      s.style.left = `${20 + Math.random() * 60}%`; s.style.top = '10%';
+      caja.appendChild(s); setTimeout(() => s.remove(), 1600);
+    }
+
+    // Si cambia el tamaño de la ventana (TV, pantalla completa), se recalcula todo
+    let tResize = null;
+    addEventListener('resize', () => { clearTimeout(tResize); tResize = setTimeout(() => pintarEscena(true), 200); });
+
+    // ---------- Podio de ganadores ----------
+    function pintarPodio(celebrar = false) {
+      const on = evento.fase === 'ganadores';
+      $('#podio').classList.toggle('hidden', !on);
+      if (celebrar || !on) clearInterval(confetiLoop);
+      if (!on) return;
+      const todos = calcularRanking(participantes, calificaciones, evento.pesoJurado, contarVotos(votos)).filter((r) => r.final > 0);
+      $('#podio').innerHTML = `
+        <div class="text-center mb-8">
+          <p class="eyebrow">Salesian Fashion Week 2026</p>
+          <h2 class="font-display text-5xl lg:text-7xl mt-2"><span class="texto-oro">Ganadores</span></h2>
+        </div>
+        <div class="grid lg:grid-cols-3 gap-6 max-w-7xl mx-auto">
+          ${CATEGORIAS.map((c) => {
+            const t = todos.filter((r) => r.categoria === c.id);
+            const g = t[0];
+            return `<div class="card p-7 text-center">
+              <p class="text-oro2 font-semibold text-lg">${c.icono} ${c.nombre}</p>
+              ${g ? `<div class="text-6xl mt-4">👑</div>
+                ${g.tieneFoto ? `<img data-fotow="${g.id}" data-v="${g.fotoV || 0}" alt="" class="mx-auto mt-2 w-44 h-56 object-cover rounded-2xl border-2 border-oro shadow-[0_0_50px_rgba(212,175,55,.5)]">` : ''}
+                <p class="font-display text-4xl mt-2">${esc(g.nombre)}</p>
+                <p class="text-white/60">${esc(g.carrera)}</p>
+                <p class="font-display text-6xl text-oro mt-3">${fmtNum(g.final, 2)}</p>
+                <div class="linea-oro my-5 opacity-50"></div>
+                ${t.slice(1, 3).map((r, i) => `<p class="text-lg">${i ? '🥉' : '🥈'} <b>${esc(r.nombre)}</b> <span class="text-white/50 text-sm">· ${esc(r.carrera)} · ${fmtNum(r.final, 2)}</span></p>`).join('')}`
+              : '<p class="text-white/50 mt-6">Sin resultados</p>'}
+            </div>`;
+          }).join('')}
+        </div>`;
+      document.querySelectorAll('[data-fotow]').forEach((im) => fotoDe(im.dataset.fotow, Number(im.dataset.v)).then((src) => { if (src) im.src = src; }));
+      if (celebrar) {
+        explosionConfeti(4000);
+        confetiLoop = setInterval(() => explosionConfeti(4000), 6000);
+      }
+    }
+
+
+    // =============================================================
+    //  CEREMONIA DE PREMIACIÓN
+    //  Escucha config/ceremonia y dibuja el paso actual. Cada avance
+    //  dispara sonido y animaciones; si se recarga la página a mitad
+    //  de la ceremonia, retoma el paso sin repetir efectos.
+    // =============================================================
+    let cerPrev = { id: null, paso: -1 }, fuegos = null, pararRedoble = null;
+
+    // ---- Sonido (el navegador exige un clic) ----
+    const pintarBotonesAudio = () => {
+      const on = audioActivo();
+      $('#btnAudio').textContent = on ? '🔊 Sonido activo' : '🔇 Activar sonido';
+      $('#btnAudioCer').classList.toggle('hidden', on);
+    };
+    const encenderAudio = async () => {
+      await activarAudio(); pintarBotonesAudio();
+      if (canales[activo].el.paused) musicaPid = null; // reintentar si estaba bloqueada
+      sincronizarMusica();
+    };
+    $('#btnAudio').onclick = encenderAudio;
+    $('#btnAudioCer').onclick = encenderAudio;
+
+    const letras = (txt, d0 = 0) => [...String(txt)].map((ch, i) =>
+      ch === ' ' ? ' ' : `<span class="letra" style="animation-delay:${(d0 + i * 0.055).toFixed(2)}s">${esc(ch)}</span>`).join('');
+
+    const htmlFoto = (f) => f.tieneFoto
+      ? `<img data-pid="${f.id}" data-v="${f.fotoV || 0}" alt="">`
+      : `<div class="w-full h-full grid place-items-center font-display text-7xl text-oro/70 bg-gradient-to-b from-oro/10 to-transparent">${esc(iniciales(f.nombre))}</div>`;
+
+    function tarjeta(f, { visible = true, nuevo = false, puesto = null, cintaNueva = false, apagado = false } = {}) {
+      if (!visible) return `<div class="cer-card"><div class="cer-dorso"><span class="font-display text-8xl text-oro/50">?</span></div>
+        <p class="mt-3 font-display text-2xl text-white/20">· · ·</p></div>`;
+      return `<div class="cer-card ${apagado ? 'cer-apagado' : ''}"><div class="${nuevo ? 'cer-flip' : ''}">
+        <div class="cer-marco">${htmlFoto(f)}${puesto ? `<div class="cer-cinta ${cintaNueva ? 'nueva' : ''}">${puesto}° LUGAR · ${fmtNum(f.final, 2)}</div>` : ''}</div>
+        <p class="font-display text-2xl xl:text-3xl mt-3 leading-tight">${esc(f.nombre)}</p>
+        <p class="text-white/55 text-sm xl:text-base">${esc(f.carrera)}</p></div></div>`;
+    }
+    const cargarFotos = () => document.querySelectorAll('#cerEscena img[data-pid]').forEach((im) =>
+      fotoDe(im.dataset.pid, Number(im.dataset.v)).then((src) => { if (src) im.src = src; }));
+
+    function detenerEfectos() {
+      pararRedoble?.(); pararRedoble = null;
+      fuegos?.detener(); fuegos = null;
+    }
+    function encenderFuegos(intensidad) {
+      if (fuegos) return;
+      let ultimo = 0;
+      fuegos = fuegosArtificiales($('#cerFx'), {
+        intensidad,
+        onEstallido: () => { const t = performance.now(); if (t - ultimo > 700) { ultimo = t; estallido(); } },
+      });
+    }
+
+    function aplicarCeremonia(c) {
+      setTimeout(sincronizarMusica, 0);
+      const cerEl = $('#cer');
+      if (!c?.activa || !c.finalistas?.length) {
+        if (!cerEl.classList.contains('hidden')) { cerEl.classList.add('hidden'); detenerEfectos(); }
+        cerPrev = { id: null, paso: -1 };
+        return;
+      }
+      cerEl.classList.remove('hidden');
+      pintarBotonesAudio();
+
+      const fin = c.finalistas, n = fin.length;
+      const pasos = construirPasos(n);
+      const k = Math.max(0, Math.min(c.paso || 0, pasos.length - 1));
+      const id = `${c.categoria}:${c.iniciada?.seconds || c.iniciada || ''}`;
+      if (id === cerPrev.id && k === cerPrev.paso) return;          // nada nuevo
+      const avanza = (id === cerPrev.id && k === cerPrev.paso + 1) || (id !== cerPrev.id && k === 0);
+      cerPrev = { id, paso: k };
+
+      const p = pasos[k];
+      const cat = categoria(c.categoria);
+      const orden = ordenNominados(fin);
+      const porPuesto = (q) => fin.find((f) => f.puesto === q);
+      if (p.tipo !== 'suspenso') { pararRedoble?.(); pararRedoble = null; }
+      if (!['ganador', 'podio'].includes(p.tipo)) { fuegos?.detener(); fuegos = null; }
+
+      const cabecera = `<div class="absolute top-8 inset-x-0 text-center z-10">
+          <p class="eyebrow">Salesian Fashion Week 2026 · Premiación</p>
+          <p class="font-display text-3xl xl:text-4xl text-oro2 mt-1">${cat.icono} ${esc(cat.nombre)}</p></div>`;
+      const grilla = (cards) => `<div class="grid gap-6 xl:gap-10 w-full max-w-7xl mt-16" style="grid-template-columns:repeat(${n},minmax(0,1fr))">${cards}</div>`;
+      let html = '', despues = null;
+
+      switch (p.tipo) {
+        case 'intro':
+          html = `<div class="text-center">
+            <div class="text-[8rem] xl:text-[10rem] leading-none cer-zoom">${cat.icono}</div>
+            <p class="eyebrow mt-6 cer-sube" style="animation-delay:.6s">Premio a la mejor presentación</p>
+            <h2 class="cer-titulo text-oro2 cer-brilla text-7xl xl:text-9xl mt-4">${letras(cat.nombre, 0.9)}</h2>
+            <p class="text-2xl xl:text-4xl text-white/85 mt-10 italic font-display cer-sube" style="animation-delay:${(1.4 + cat.nombre.length * 0.055).toFixed(2)}s">
+              Los nominados son<span class="puntos"></span></p></div>`;
+          if (avanza) { whoosh(); setTimeout(() => platillo(0.3), 900); }
+          break;
+
+        case 'nominado': {
+          const f = orden[p.i];
+          html = cabecera + grilla(orden.map((x, j) => tarjeta(x, { visible: j <= p.i, nuevo: j === p.i })).join('')) +
+            `<p class="mt-10 text-3xl xl:text-4xl font-display cer-sube" style="animation-delay:.5s">${esc(f.nombre)}
+              <span class="text-white/50 text-2xl">· ${esc(f.carrera)}</span></p>`;
+          if (avanza) whoosh();
+          break;
+        }
+
+        case 'lugar': {
+          const f = porPuesto(p.puesto);
+          html = cabecera + grilla(orden.map((x) => tarjeta(x, {
+            puesto: x.puesto >= p.puesto ? x.puesto : null, cintaNueva: x.puesto === p.puesto, apagado: x.puesto > p.puesto,
+          })).join('')) +
+            `<p class="mt-10 text-4xl xl:text-5xl font-display cer-sube" style="animation-delay:.4s"><span class="text-oro">${p.puesto}° lugar:</span> ${esc(f.nombre)}</p>`;
+          if (avanza) campana();
+          break;
+        }
+
+        case 'suspenso': {
+          const top2 = ordenNominados(fin.filter((f) => f.puesto <= 2));
+          const resto = [...fin].filter((f) => f.puesto > 2).sort((a, b) => a.puesto - b.puesto);
+          html = `${cabecera}
+            <div class="flex justify-center gap-[13vw] cer-latido -mt-8">
+              ${top2.map((f) => `<div class="w-[20vw] max-w-[340px]">${tarjeta(f)}</div>`).join('')}</div>
+            <div class="cer-foco z-20"></div>
+            <p class="absolute bottom-[7vh] inset-x-0 text-center cer-titulo text-6xl xl:text-7xl text-white z-30 cer-sube">Y el ganador es<span class="puntos"></span></p>
+            ${resto.length ? `<div class="absolute bottom-6 inset-x-0 flex justify-center gap-8 text-white/45 text-sm z-30">
+              ${resto.map((f) => `<span>${f.puesto}° ${esc(f.nombre)}</span>`).join('')}</div>` : ''}`;
+          if (avanza) { pararRedoble?.(); pararRedoble = redoble(); }
+          break;
+        }
+
+        case 'ganador': {
+          const g = porPuesto(1), seg = porPuesto(2);
+          html = `<div class="cer-rayos"></div>
+            <div class="relative z-10 flex flex-col lg:flex-row items-center gap-10 xl:gap-16 max-w-7xl">
+              <div class="w-[60vw] sm:w-[26vw] max-w-[430px]"><div class="cer-marco cer-ganador">${htmlFoto(g)}</div></div>
+              <div class="text-center lg:text-left max-w-[44vw]">
+                <div class="text-8xl cer-corona">👑</div>
+                <p class="eyebrow mt-3 cer-sube" style="animation-delay:.9s">Ganador · ${esc(cat.nombre)}</p>
+                <h2 class="cer-titulo text-oro2 cer-brilla text-6xl xl:text-8xl mt-2">${letras(g.nombre, 1.1)}</h2>
+                <p class="text-2xl xl:text-3xl text-white/85 mt-4 cer-sube" style="animation-delay:1.7s">${esc(g.carrera)}</p>
+                ${g.presentacion ? `<p class="italic text-xl text-white/60 mt-1 cer-sube" style="animation-delay:1.8s">«${esc(g.presentacion)}»</p>` : ''}
+                <p class="mt-6 cer-sube" style="animation-delay:2s"><span id="cerNota" class="font-display text-7xl text-oro tabular-nums">0.00</span><span class="text-white/50 text-xl ml-2">/ 10</span></p>
+                ${seg ? `<p class="mt-6 text-white/60 text-lg cer-sube" style="animation-delay:2.6s">🥈 2° lugar: ${esc(seg.nombre)} · ${esc(seg.carrera)} · ${fmtNum(seg.final, 2)}</p>` : ''}
+              </div></div>
+            ${avanza ? '<div class="cer-destello z-40"></div>' : ''}`;
+          despues = () => {
+            encenderFuegos(2.2);
+            if (avanza) {
+              pararRedoble?.(); pararRedoble = null;
+              platillo(0.7); fanfarria(); fuegos.lanzarRafaga(7);
+              explosionConfeti(5000); setTimeout(() => explosionConfeti(4500), 2600);
+              setTimeout(() => animarNumero($('#cerNota'), g.final, 2, 1800), 2000);
+            } else animarNumero($('#cerNota'), g.final, 2, 10);
+          };
+          break;
+        }
+
+        case 'podio': {
+          const altura = { 1: 'h-32 xl:h-40', 2: 'h-24 xl:h-28', 3: 'h-16 xl:h-20' };
+          const cols = [2, 1, 3].map(porPuesto).filter(Boolean).map((f, i) => `
+            <div class="flex flex-col items-center w-[18vw] max-w-[290px] cer-sube" style="animation-delay:${0.3 + i * 0.35}s">
+              <div class="${f.puesto === 1 ? 'w-[78%]' : 'w-[64%]'} relative">${f.puesto === 1 ? '<div class="absolute -top-12 inset-x-0 text-center text-5xl z-10">👑</div>' : ''}<div class="cer-marco ${f.puesto === 1 ? 'cer-ganador' : ''}">${htmlFoto(f)}</div></div>
+              <p class="font-display text-2xl xl:text-3xl mt-3 text-center leading-tight">${esc(f.nombre)}</p>
+              <p class="text-white/55 text-sm text-center">${esc(f.carrera)} · <b class="text-oro2">${fmtNum(f.final, 2)}</b></p>
+              <div class="cer-escalon w-full mt-3 ${altura[f.puesto]}" style="animation-delay:${0.2 + i * 0.35}s">
+                <span class="font-display text-6xl text-oro">${f.puesto}</span></div>
+            </div>`).join('');
+          const otros = fin.filter((f) => f.puesto > 3).sort((a, b) => a.puesto - b.puesto);
+          html = cabecera + `<div class="flex items-end justify-center gap-6 xl:gap-10 mt-28">${cols}</div>
+            ${otros.length ? `<p class="mt-6 text-white/55">${otros.map((f) => `${f.puesto}° ${esc(f.nombre)} (${esc(f.carrera)}) · ${fmtNum(f.final, 2)}`).join(' &nbsp;·&nbsp; ')}</p>` : ''}`;
+          despues = () => { encenderFuegos(1); if (avanza) { campana(); explosionConfeti(4000); } };
+          break;
+        }
+      }
+      $('#cerEscena').innerHTML = html;
+      cargarFotos();
+      despues?.();
+    }
+
+    // Precarga de fotos de los finalistas para que cada revelación sea instantánea
+    const precargar = (c) => c?.finalistas?.forEach((f) => f.tieneFoto && fotoDe(f.id, f.fotoV || 0));
+
+    // ---- Modo ensayo sin Firebase: pantalla.html?ensayo  (flechas ← → para avanzar) ----
+    if (new URLSearchParams(location.search).has('ensayo')) {
+      const fake = [['Valeria Choque', 'Derecho', 9.12], ['Mateo Quispe', 'Ingeniería de Sistemas', 8.87], ['Lucía Mamani', 'Psicología', 8.41], ['Andrés Rojas', 'Contaduría Pública', 7.95]]
+        .map(([nombre, carrera, final], i) => ({ id: 'demo' + i, nombre, carrera, final, puesto: i + 1, tieneFoto: false, presentacion: i === 0 ? 'Reina del Altiplano' : '' }));
+      const demo = { activa: true, categoria: 'sombrero', finalistas: fake, paso: 0, iniciada: 'ensayo' };
+      const total = construirPasos(fake.length).length;
+      aplicarCeremonia(demo);
+      addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowRight' || e.key === ' ') demo.paso = Math.min(total - 1, demo.paso + 1);
+        else if (e.key === 'ArrowLeft') demo.paso = Math.max(0, demo.paso - 1);
+        else return;
+        aplicarCeremonia({ ...demo });
+      });
+      window.__ensayo = (k) => { demo.paso = k; aplicarCeremonia({ ...demo }); };
+    } else if (db) {
+      onSnapshot(doc(db, 'config', 'ceremonia'), (s) => { const c = s.exists() ? s.data() : null; precargar(c); aplicarCeremonia(c); });
+    }
+
+    const pintarTodo = () => { pintarEscena(); if (evento.fase === 'ganadores') pintarPodio(); };
+
+    // =============================================================
+    //  PASARELA AUTOMÁTICA + MÚSICA
+    //  La pantalla gigante es el ÚNICO equipo que reproduce las pistas.
+    //  Dos canales de audio: la pista anterior se apaga suave mientras
+    //  entra la nueva (sin cortes ni choques).
+    //  Para leer las pistas, esta computadora debe tener sesión de admin.
+    // =============================================================
+    let pas = null, pasRecibido = 0;
+    const crearCanal = () => { const el = new Audio(); el.preload = 'auto'; return { el, t: null }; };
+    const canales = [crearCanal(), crearCanal()];
+    let activo = 0, musicaPid = null, fundidoFinal = false;
+    window.__musica = { canales, get activo() { return activo; } }; // diagnóstico (consola)
+
+    function fundir(c, objetivo, ms, alTerminar) {
+      clearInterval(c.t);
+      const ini = c.el.volume, pasos = 20; let k = 0;
+      c.t = setInterval(() => {
+        k++; c.el.volume = Math.max(0, Math.min(1, ini + (objetivo - ini) * (k / pasos)));
+        if (k >= pasos) { clearInterval(c.t); alTerminar?.(); }
+      }, ms / pasos);
+    }
+    function apagarMusica() {
+      if (!musicaPid) return;
+      musicaPid = null;
+      const c = canales[activo];
+      fundir(c, 0, 700, () => c.el.pause());
+    }
+    function aviso(txt) {
+      let el = document.getElementById('avisoPantalla');
+      if (!txt) { el?.remove(); return; }
+      if (!el) {
+        el = document.createElement('div'); el.id = 'avisoPantalla';
+        el.className = 'fixed bottom-4 left-4 z-[95] card bg-noche/95 px-4 py-3 text-sm max-w-md';
+        document.body.appendChild(el);
+      }
+      el.textContent = txt;
+    }
+    const pasEsDe = (p) => pas?.activa && pas.orden?.[pas.indice] === p?.id;
+
+    async function sonarPara(p) {
+      if (musicaPid === p.id) return;
+      apagarMusica();
+      musicaPid = p.id; fundidoFinal = false;
+      try {
+        const r = await descargarPista(p.id);
+        if (musicaPid !== p.id) return;                  // ya cambió el participante
+        activo ^= 1;                                     // canal libre
+        const c = canales[activo];
+        clearInterval(c.t);
+        c.el.src = r.url; c.el.volume = 0;
+        // si la pantalla se abrió a mitad del turno, retoma desde donde va
+        if (pasEsDe(p)) c.el.currentTime = Math.max(0, duracionPara(p, pas) - restanteDe(pas, pasRecibido));
+        if (pas?.pausada && pasEsDe(p)) return;
+        await c.el.play();
+        fundir(c, 1, 400);   // entrada rápida
+        aviso(null);
+      } catch (e) {
+        if (musicaPid === p.id) musicaPid = null;
+        if (e.code === 'permission-denied') aviso('🔒 Para que suenen las pistas, inicia sesión como admin en esta computadora (login.html) y vuelve a abrir esta pantalla.');
+        else if (e.name === 'NotAllowedError') aviso('🔇 Toca “Activar sonido” (arriba a la derecha) para que suene la música.');
+        else console.error('Música:', e);
+      }
+    }
+
+    /**
+     * Precarga: apenas hay pasarela (o alguien en escena), baja en segundo plano
+     * las pistas del actual, el siguiente y luego el resto de la categoría.
+     * Así, cuando cada participante entra, su música ya está lista.
+     */
+    let ultimaPrecarga = '';
+    function precargarMusica() {
+      if (!db || evento.musicaEnPantalla === false) return;
+      const conPista = (id) => participantes.find((x) => x.id === id)?.tienePista;
+      let ids = [];
+      if (pas?.activa && pas.orden) ids = [...pas.orden.slice(pas.indice), ...pas.orden.slice(0, pas.indice)];
+      if (evento.enEscena) ids = [evento.enEscena, ...ids.filter((x) => x !== evento.enEscena)];
+      ids = ids.filter(conPista);
+      const clave = ids.join(',');
+      if (!ids.length || clave === ultimaPrecarga) return;
+      ultimaPrecarga = clave;
+      precargarPistas(ids);
+    }
+
+    /** Decide qué debe sonar ahora según escena, pasarela, votación y ceremonia. */
+    function sincronizarMusica() {
+      if (!db) return;
+      precargarMusica();
+      const enCeremonia = !$('#cer').classList.contains('hidden');
+      const p = !votacion.categoria && !enCeremonia ? participantes.find((x) => x.id === evento.enEscena) : null;
+      if (!p || !p.tienePista || evento.musicaEnPantalla === false) { apagarMusica(); return; }
+      if (musicaPid !== p.id) { sonarPara(p); return; }
+      const c = canales[activo];
+      if (pasEsDe(p) && pas.pausada) { if (!c.el.paused) c.el.pause(); }
+      else if (c.el.paused && !c.el.ended && c.el.src && !fundidoFinal) c.el.play().catch(() => {});
+    }
+
+    // Reloj de la pasarela en pantalla + fundido al final del turno
+    // (solo cambia el texto y el ancho de la barra: la pantalla no se mueve)
+    function actualizarReloj() {
+      const p = participantes.find((x) => x.id === evento.enEscena);
+      const box = $('#pasInfo');
+      if (!box) return;
+      if (!pasEsDe(p)) { box.classList.add('invisible'); return; }
+      box.classList.remove('invisible');
+      const r = restanteDe(pas, pasRecibido), total = duracionPara(p, pas) || 1;
+      $('#pasEtiqueta').textContent = pas.pausada ? 'En pausa' : 'Tiempo';
+      const reloj = $('#pasReloj');
+      reloj.textContent = fmtReloj(r);
+      reloj.className = `font-display tv-reloj ${pas.pausada ? 'text-amber-300' : r <= 10 ? 'text-neonr' : 'text-oro'}`;
+      $('#pasBarra').style.width = `${Math.min(100, (1 - r / total) * 100)}%`;
+      // apagar la música 3 s antes de que termine el turno
+      if (r <= 3 && !pas.pausada && musicaPid === p.id && !fundidoFinal) {
+        fundidoFinal = true;
+        const c = canales[activo];
+        fundir(c, 0, Math.max(500, r * 1000), () => c.el.pause());
+      }
+    }
+    setInterval(actualizarReloj, 250);
+
+    // ---------- Tiempo real ----------
+    let faseAnterior = null;
+    escucharEvento((ev) => {
+      evento = ev;
+      pintarEscena();
+      if (ev.fase !== faseAnterior) { faseAnterior = ev.fase; pintarPodio(true); }
+      sincronizarMusica();
+    });
+    if (db) {
+      onSnapshot(collection(db, 'participantes'), (s) => { participantes = s.docs.map((d) => ({ id: d.id, ...d.data() })); pintarTodo(); sincronizarMusica(); });
+      onSnapshot(doc(db, 'config', 'pasarela'), (s) => { pas = s.exists() ? s.data() : null; pasRecibido = Date.now(); pintarEscena(); sincronizarMusica(); motor?.programar(pas, pasRecibido); });
+
+      // ---- La pantalla también maneja la pasarela (si esta computadora tiene sesión de admin) ----
+      // Así basta con tocar "Iniciar" en el panel (incluso desde un celular) y cerrarlo:
+      // la pantalla cambia de participante, reproduce la música y, al final, abre la votación.
+      let motor = null, confirmadas = new Set();
+      usuarioActual().then(async (u) => {
+        if (!u || u.isAnonymous) { aviso('🔒 Inicia sesión como admin en esta computadora (login.html) para que la pantalla sea automática y suene la música.'); return; }
+        const perfil = await perfilDe(u.uid).catch(() => null);
+        if (perfil?.rol !== 'admin') return;
+        onSnapshot(query(collection(db, 'inscripciones'), where('estado', '==', 'confirmado')),
+          (s) => { confirmadas = new Set(s.docs.map((d) => d.id)); });
+        motor = crearMotor({
+          db, obtenerParticipante: (id) => participantes.find((p) => p.id === id),
+          alTerminar: async (d) => {
+            if (d.abrirVotacionAlFinal) await abrirVotacionCategoria(db, d.categoria, participantes, confirmadas).catch((e) => console.error(e));
+          },
+        });
+        motor.programar(pas, pasRecibido);
+        $('#modoAuto').classList.remove('hidden');
+      });
+      onSnapshot(collection(db, 'calificaciones'), (s) => { calificaciones = s.docs.map((d) => d.data()); pintarTodo(); });
+      onSnapshot(collection(db, 'votosCategoria'), (s) => { votos = s.docs.map((d) => d.data()); pintarTodo(); });
+      escucharVotacion((v) => { votacion = v; pintarEscena(); sincronizarMusica(); });
+    } else pintarTodo();
+  </script>
+</body>
+</html>

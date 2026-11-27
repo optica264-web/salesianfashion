@@ -1,0 +1,640 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0A0E17">
+  <title>Panel del encargado · Salesian Fashion Week 2026</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Kaushan+Script&family=Playfair+Display:ital,wght@0,600;0,800;1,700&family=Poppins:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+  <!-- html2canvas: genera la imagen PNG del comprobante -->
+  <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js" defer></script>
+  <link rel="stylesheet" href="assets/theme.css">
+  <link rel="stylesheet" href="assets/tw.css">
+  <!-- Si la página no logra arrancar (archivos desactualizados), avisa en pantalla en vez de quedar vacía -->
+  <script>
+    window.addEventListener('error', function (e) { if (!window.__errorCarga) window.__errorCarga = e.message || 'error'; });
+    setTimeout(function () {
+      if (window.__paginaLista) return;
+      var d = document.createElement('div');
+      d.style.cssText = 'position:fixed;left:16px;right:16px;bottom:16px;z-index:9999;background:#2a0a12;border:1px solid #ff2d55;color:#ffd0da;padding:16px 20px;border-radius:14px;font:15px/1.5 Poppins,system-ui,sans-serif;max-width:760px;margin:0 auto';
+      d.innerHTML = '<b style="color:#fff">⚠️ La página no pudo cargar.</b><br>1) Presiona <b>Ctrl + Shift + R</b>.<br>2) Si sigue igual, en tu carpeta faltan archivos actualizados (sobre todo los de <b>js/</b>): vuelve a copiarlos y ejecuta <b>firebase deploy</b>.' +
+        (window.__errorCarga ? '<br><small style="opacity:.75">Detalle técnico: ' + String(window.__errorCarga).replace(/</g, '&lt;') + '</small>' : '');
+      document.body.appendChild(d);
+    }, 6000);
+  </script>
+</head>
+<!-- =============================================================
+     PANEL DEL ENCARGADO DE CARRERA
+     - Formulario oficial de inscripción (1 carrera = 1 registro)
+     - Registro de 6 participantes (2 por categoría)
+     - Estado en tiempo real (pendiente / confirmado / rechazado)
+     - Comprobante con código único descargable
+     ============================================================= -->
+<body class="fondo-gala min-h-[100svh]">
+  <canvas id="fx" aria-hidden="true"></canvas>
+  <div id="nav"></div>
+
+  <main class="capa max-w-3xl mx-auto px-4 sm:px-5 py-8 sm:py-12">
+    <header class="mb-8">
+      <p class="eyebrow">Panel del encargado de carrera</p>
+      <h1 class="font-display text-3xl sm:text-4xl mt-2">Hola, <span id="hNombre" class="texto-oro">delegado/a</span></h1>
+      <p class="text-white/60 text-sm mt-2">Inscribe a tu carrera y registra a tus participantes.</p>
+    </header>
+
+    <!-- Cargando -->
+    <section id="vCargando" class="space-y-4"><div class="skeleton h-40"></div><div class="skeleton h-64"></div></section>
+
+    <!-- Estado de la inscripción -->
+    <section id="vEstado" class="hidden space-y-5"></section>
+
+    <!-- ================= 3. FORMULARIO OFICIAL ================= -->
+    <form id="fInsc" class="hidden space-y-5" novalidate>
+      <div id="avisoCerradas" class="hidden card p-4 border-neonr/50 text-sm text-[#ff9db0]">
+        Las inscripciones están cerradas por la organización en este momento.
+      </div>
+
+      <div class="card p-5 sm:p-7 space-y-5">
+        <div class="flex items-center gap-3">
+          <span class="w-9 h-9 rounded-full border border-oro/60 grid place-items-center text-oro font-display">1</span>
+          <h2 class="font-display text-2xl">Datos de la carrera</h2>
+        </div>
+
+        <div>
+          <label class="label" for="selCarrera">Carrera *</label>
+          <select id="selCarrera" class="input" required></select>
+          <input id="otraCarrera" class="input mt-2 hidden" maxlength="80" placeholder="Escribe el nombre oficial de la carrera">
+          <p id="ayudaCarrera" class="hidden"></p>
+        </div>
+
+        <div>
+          <label class="label" for="inAgrupacion">Nombre de la agrupación / representante *</label>
+          <input id="inAgrupacion" class="input" maxlength="80" placeholder="Ej. Centro de Estudiantes de Sistemas" required>
+        </div>
+
+        <div class="grid sm:grid-cols-2 gap-4">
+          <div><label class="label" for="inDelegado">Delegado responsable *</label>
+            <input id="inDelegado" class="input" maxlength="80" required></div>
+          <div><label class="label" for="inCelular">Celular / WhatsApp</label>
+            <input id="inCelular" class="input" inputmode="tel" maxlength="20" placeholder="7xxxxxxx"></div>
+        </div>
+
+        <div>
+          <label class="label" for="inDrive">Logo de la carrera · enlace de Google Drive</label>
+          <input id="inDrive" type="url" inputmode="url" class="input" placeholder="https://drive.google.com/drive/folders/...">
+        </div>
+      </div>
+
+      <div class="card p-4 sm:p-7">
+        <div class="flex items-center justify-between gap-3 mb-5">
+          <div class="flex items-center gap-3">
+            <span class="w-9 h-9 rounded-full border border-oro/60 grid place-items-center text-oro font-display">2</span>
+            <h2 class="font-display text-2xl">Participantes</h2>
+          </div>
+          <span id="contTotal" class="badge badge-pendiente">0 / 6</span>
+        </div>
+        <div class="rounded-xl border border-oro/30 bg-oro/5 p-3 mb-5 text-xs text-white/75 flex gap-3">
+          <span class="text-2xl">📸</span>
+          <p><b class="text-oro2">Foto obligatoria:</b> vertical, de cuerpo entero y con el vestuario de su categoría.</p>
+        </div>
+        <div id="slots" class="space-y-5"></div>
+      </div>
+
+      <div class="card p-5 sm:p-7 space-y-5">
+        <label class="flex gap-3 items-start cursor-pointer">
+          <input id="chkAcepto" type="checkbox" class="check" required>
+          <span class="text-sm text-white/80">Declaro que los datos son oficiales y acepto el reglamento de la Gala.</span>
+        </label>
+        <div class="flex flex-col-reverse sm:flex-row gap-3 sm:justify-end">
+          <button id="btnCancelar" type="button" class="btn btn-ghost hidden">Cancelar</button>
+          <button id="btnEnviar" type="submit" class="btn btn-oro px-8">Enviar inscripción oficial</button>
+        </div>
+      </div>
+    </form>
+  </main>
+
+  <!-- Progreso de subida de pistas -->
+  <div id="subiendo" class="hidden fixed inset-0 z-[90] bg-noche/90 backdrop-blur grid place-items-center p-6">
+    <div class="card p-7 w-full max-w-sm text-center">
+      <div class="text-5xl animate-pulse">🎵</div>
+      <p id="subTxt" class="mt-3 text-sm text-white/80">Subiendo pistas…</p>
+      <div class="barra mt-4 !h-2"><span id="subBarra" style="width:0%"></span></div>
+      <p class="text-[11px] text-white/45 mt-3">No cierres esta página hasta que termine.</p>
+    </div>
+  </div>
+
+  <!-- ================= MODAL: COMPROBANTE ================= -->
+  <div id="modal" class="modal-fondo hidden" role="dialog" aria-modal="true" aria-label="Comprobante de inscripción">
+    <div class="modal-caja w-full max-w-lg my-6">
+      <div id="comprobante"></div>
+      <div class="grid grid-cols-2 gap-3 mt-4">
+        <button id="btnPNG" class="btn btn-oro">⬇ Descargar PNG</button>
+        <button id="btnPrint" class="btn btn-ghost">🖨 Imprimir / PDF</button>
+      </div>
+      <button id="btnCerrar" class="btn w-full mt-3 text-white/60 hover:text-white">Cerrar</button>
+    </div>
+  </div>
+
+  <script type="module">
+    window.__paginaLista = true; // solo se ejecuta si todos los archivos importados cargaron bien
+    import { montarNavbar, CATEGORIAS, CUPOS_POR_CATEGORIA, TOTAL_CUPOS, CARRERAS_DEFAULT, $, $$, esc, slug, codigoRegistro, categoria, fmtFecha, urlValida, toast, comprimirImagen, iniciales, fmtTamano, fmtDuracion, duracionAudio } from './js/ui.js';
+    import { db, CONFIG_LISTO, requiereRol, escucharEvento, salir, mensajeError, EVENTO_DEFAULT, subirPista, borrarPista, PISTA_MAX_BYTES, motivoFalloPista } from './js/core.js';
+    import { polvoDorado, explosionConfeti } from './js/fx.js';
+    import { collection, doc, query, where, onSnapshot, runTransaction, serverTimestamp, updateDoc }
+      from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+
+    polvoDorado($('#fx'), { cantidad: 35, reflectores: false });
+
+    // ---------------- Sesión ----------------
+    let user = null, perfil = { nombre: 'Delegado/a (demo)' };
+    if (CONFIG_LISTO) {
+      try { ({ user, perfil } = await requiereRol(['encargado', 'admin'])); } catch { throw new Error('stop'); }
+      montarNavbar('', { usuario: perfil.email, salir });
+    } else {
+      montarNavbar('');
+    }
+    $('#hNombre').textContent = perfil.nombre.split(' ')[0];
+
+    // ---------------- Estado local ----------------
+    let evento = { ...EVENTO_DEFAULT };
+    let inscripcion = null;          // la inscripción de este encargado
+    let misParticipantes = [];       // sus participantes
+    let fotosMias = {};              // participanteId -> foto guardada (dataURL)
+    let fotosNuevas = {};            // "categoria_slot" -> foto elegida en el formulario
+    let pistasNuevas = {};           // "categoria_slot" -> { file, duracion } pista elegida
+    let pistasPendientes = [];       // pistas que fallaron (se pueden reintentar sin volver a elegirlas)
+    let offFotos = null;
+    let ocupadas = new Map();        // carreraId -> estado (para bloquear el selector)
+    let modo = 'nuevo';              // 'nuevo' | 'editar'
+    let offParticipantes = null;
+
+    const vistas = (v) => ['vCargando', 'vEstado', 'fInsc'].forEach((id) => $('#' + id).classList.toggle('hidden', id !== v));
+
+    // ---------------- Selector de carreras ----------------
+    function pintarSelector(seleccion = '') {
+      const sel = $('#selCarrera');
+      const lista = [...(evento.carreras?.length ? evento.carreras : CARRERAS_DEFAULT)].sort((a, b) => a.localeCompare(b));
+      if (seleccion && !lista.includes(seleccion)) lista.push(seleccion);
+      sel.innerHTML = `<option value="">Selecciona tu carrera…</option>` + lista.map((c) => {
+        const est = ocupadas.get(slug(c));
+        const bloqueada = modo === 'nuevo' && est && est !== 'rechazado';
+        return `<option value="${esc(c)}" ${bloqueada ? 'disabled' : ''} ${c === seleccion ? 'selected' : ''}>${esc(c)}${bloqueada ? ' — ya inscrita' : ''}</option>`;
+      }).join('') + (modo === 'nuevo' ? `<option value="__otra__">Otra carrera…</option>` : '');
+      sel.disabled = modo === 'editar' || (modo === 'nuevo' && !!perfil.carrera); // carrera asignada por el admin
+    }
+    $('#selCarrera').onchange = (e) => $('#otraCarrera').classList.toggle('hidden', e.target.value !== '__otra__');
+
+    // ---------------- Casillas de participantes ----------------
+    function pintarSlots(previos = []) {
+      const prev = Object.fromEntries(previos.map((p) => [`${p.categoria}_${p.slot}`, p]));
+      $('#slots').innerHTML = CATEGORIAS.map((c) => `
+        <fieldset class="min-w-0 rounded-2xl border border-oro/15 p-3 sm:p-5 bg-black/20">
+          <div class="flex items-center justify-between mb-4">
+            <h3 class="font-display text-xl text-oro2">${c.icono} ${c.nombre}</h3>
+            <span class="text-xs text-white/45" data-cont="${c.id}">0/${CUPOS_POR_CATEGORIA}</span>
+          </div>
+          <div class="grid gap-4 ${CUPOS_POR_CATEGORIA > 1 ? 'md:grid-cols-2' : ''}">
+            ${Array.from({ length: CUPOS_POR_CATEGORIA }, (_, i) => i + 1).map((n) => {
+              const p = prev[`${c.id}_${n}`] || {};
+              const k = `${c.id}_${n}`;
+              return `<div class="min-w-0 rounded-xl border border-white/10 p-3.5 sm:p-4 space-y-3 bg-noche/60">
+                <p class="text-[11px] font-semibold tracking-widest text-white/45">PARTICIPANTE ${n}</p>
+                <div class="flex gap-3 items-start">
+                  <label for="${k}_foto" id="${k}_prev" class="relative shrink-0 w-24 h-32 rounded-xl border-2 border-dashed border-oro/40 grid place-items-center overflow-hidden cursor-pointer bg-black/30 hover:border-oro transition"></label>
+                  <input id="${k}_foto" data-k="${k}" type="file" accept="image/*" class="hidden foto-input">
+                  <div class="flex-1 min-w-0 space-y-3">
+                    <div><label class="label" for="${k}_nombre">Nombre del participante</label>
+                      <input id="${k}_nombre" data-k="${k}" data-f="nombre" class="input slot" maxlength="80" placeholder="Nombre y apellido" value="${esc(p.nombre)}"></div>
+                    <div><label class="label" for="${k}_presentacion">Presentación</label>
+                      <input id="${k}_presentacion" data-k="${k}" data-f="presentacion" class="input slot" maxlength="80" placeholder="Ej. «Reina del Altiplano»" value="${esc(p.presentacion)}"></div>
+                  </div>
+                </div>
+                <div><p class="label">Pista musical</p>
+                  <label for="${k}_pista" id="${k}_pistaBox" class="flex items-center gap-3 rounded-xl border border-dashed border-oro/40 px-3 py-2.5 cursor-pointer hover:border-oro transition min-h-[3.25rem]"></label>
+                  <input id="${k}_pista" data-k="${k}" type="file" accept="audio/*,.mp3,.m4a,.wav,.ogg" class="hidden pista-input"></div>
+              </div>`;
+            }).join('')}
+          </div>
+        </fieldset>`).join('');
+      $$('.slot').forEach((i) => i.addEventListener('input', contar));
+      // Vista previa de fotos (guardadas o recién elegidas)
+      CATEGORIAS.forEach((c) => { for (let n = 1; n <= CUPOS_POR_CATEGORIA; n++) {
+        const k = `${c.id}_${n}`; const p = prev[k];
+        ponerPreview(k, fotosNuevas[k] || (p && fotosMias[p.id]) || null, !!p?.tieneFoto);
+      } });
+      CATEGORIAS.forEach((c) => { for (let n = 1; n <= CUPOS_POR_CATEGORIA; n++) pintarPistaBox(`${c.id}_${n}`, prev[`${c.id}_${n}`]); });
+      $$('.pista-input').forEach((inp) => inp.addEventListener('change', async () => {
+        const k = inp.dataset.k, f = inp.files[0];
+        inp.value = '';
+        if (!f) return;
+        if (!f.type.startsWith('audio/') && !/\.(mp3|m4a|wav|ogg)$/i.test(f.name)) return toast('El archivo debe ser de audio (MP3 recomendado).', 'error');
+        if (f.size > PISTA_MAX_BYTES) return toast(`La pista pesa ${fmtTamano(f.size)}. El máximo es 8 MB: expórtala en MP3 a 128–192 kbps.`, 'error', 6000);
+        pistasNuevas[k] = { file: f, duracion: await duracionAudio(f) };
+        pintarPistaBox(k);
+      }));
+      $$('.foto-input').forEach((inp) => inp.addEventListener('change', async () => {
+        const k = inp.dataset.k, f = inp.files[0];
+        if (!f) return;
+        $(`#${k}_prev`).innerHTML = '<span class="text-[11px] text-oro2 animate-pulse">Procesando…</span>';
+        try {
+          fotosNuevas[k] = await comprimirImagen(f);
+          ponerPreview(k, fotosNuevas[k]);
+          toast(`Foto lista (${Math.round(fotosNuevas[k].length * 0.75 / 1024)} KB)`);
+        } catch (err) { toast(err.message, 'error'); ponerPreview(k, null); }
+        inp.value = '';
+      }));
+      contar();
+    }
+    function pintarPistaBox(k, previo = null) {
+      const box = $(`#${k}_pistaBox`);
+      if (!box) return;
+      previo ||= modo === 'editar' ? misParticipantes.find((p) => `${p.categoria}_${p.slot}` === k) : null;
+      const nueva = pistasNuevas[k];
+      if (nueva) {
+        box.classList.replace('border-dashed', 'border-solid');
+        box.innerHTML = `<span class="text-2xl">🎵</span>
+          <span class="flex-1 min-w-0"><span class="text-sm text-oro2 nombre-archivo">${esc(nueva.file.name)}</span>
+          <span class="block text-[11px] text-white/50">${fmtTamano(nueva.file.size)}${nueva.duracion ? ' · ' + fmtDuracion(nueva.duracion) : ''} · se subirá al guardar</span></span>
+          <button type="button" data-quitar="${k}" class="text-white/50 hover:text-white text-lg px-1" title="Quitar">✕</button>`;
+        box.querySelector('[data-quitar]').onclick = (e) => { e.preventDefault(); delete pistasNuevas[k]; pintarPistaBox(k); };
+      } else if (previo?.tienePista) {
+        box.innerHTML = `<span class="text-2xl">✅</span>
+          <span class="flex-1 min-w-0"><span class="text-sm nombre-archivo">${esc(previo.pistaNombre || 'Pista subida')}</span>
+          <span class="block text-[11px] text-white/50">${previo.pistaDuracion ? fmtDuracion(previo.pistaDuracion) + ' · ' : ''}toca para reemplazarla</span></span>`;
+      } else {
+        box.classList.replace('border-solid', 'border-dashed');
+        box.innerHTML = `<span class="text-2xl">🎵</span><span class="text-sm text-oro2">Subir pista</span>`;
+      }
+    }
+
+    function ponerPreview(k, src, guardadaSinCargar = false) {
+      const el = $(`#${k}_prev`);
+      if (src) {
+        el.className = el.className.replace('border-dashed', 'border-solid');
+        el.innerHTML = `<img src="${src}" alt="" class="w-full h-full object-cover">
+          <span class="absolute bottom-0 inset-x-0 bg-black/75 text-[10px] text-center py-1 text-oro2">Cambiar</span>`;
+      } else {
+        el.innerHTML = `<span class="text-center text-[11px] leading-tight text-oro2 px-1">${guardadaSinCargar ? '✓ Foto<br>guardada' : '📷<br>Subir<br>foto *'}</span>`;
+      }
+    }
+    function contar() {
+      let total = 0;
+      CATEGORIAS.forEach((c) => {
+        const n = $$(`.slot[data-f="nombre"][data-k^="${c.id}_"]`).filter((i) => i.value.trim()).length;
+        total += n;
+        const el = $(`[data-cont="${c.id}"]`);
+        el.textContent = `${n}/${CUPOS_POR_CATEGORIA}`;
+        el.className = `text-xs ${n === CUPOS_POR_CATEGORIA ? 'text-oro2 font-semibold' : 'text-white/45'}`;
+      });
+      const b = $('#contTotal');
+      b.textContent = `${total} / ${TOTAL_CUPOS}`;
+      b.className = `badge ${total === TOTAL_CUPOS ? 'badge-confirmado' : 'badge-pendiente'}`;
+    }
+
+    // ---------------- Abrir formulario ----------------
+    function abrirFormulario(m, base = null) {
+      modo = m;
+      $('#inAgrupacion').value = base?.agrupacion || '';
+      $('#inDelegado').value = base?.delegado || perfil.nombre || '';
+      $('#inCelular').value = base?.celular || '';
+      $('#inDrive').value = base?.driveUrl || '';
+      $('#chkAcepto').checked = m === 'editar';
+      fotosNuevas = {}; pistasNuevas = {};
+      $('#otraCarrera').classList.add('hidden');
+      pintarSelector(base?.carrera || (m === 'nuevo' ? perfil.carrera : '') || '');
+      pintarSlots(m === 'editar' ? misParticipantes : []);
+      $('#btnCancelar').classList.toggle('hidden', !inscripcion);
+      $('#btnEnviar').textContent = m === 'editar' ? 'Guardar cambios' : 'Enviar inscripción oficial';
+      const cerradas = m === 'nuevo' && evento.inscripcionesAbiertas === false;
+      $('#avisoCerradas').classList.toggle('hidden', !cerradas);
+      $('#btnEnviar').disabled = cerradas;
+      vistas('fInsc');
+      scrollTo({ top: 0, behavior: 'smooth' });
+    }
+    $('#btnCancelar').onclick = () => pintarEstado();
+
+    // ---------------- Leer y validar ----------------
+    function leerFormulario() {
+      const sel = $('#selCarrera').value;
+      const carrera = (sel === '__otra__' ? $('#otraCarrera').value : sel).trim().replace(/\s+/g, ' ');
+      const datos = {
+        carrera,
+        agrupacion: $('#inAgrupacion').value.trim(),
+        delegado: $('#inDelegado').value.trim(),
+        celular: $('#inCelular').value.trim(),
+        driveUrl: $('#inDrive').value.trim(),
+        participantes: [],
+      };
+      if (modo === 'nuevo' && carrera.length < 3) throw new Error('Selecciona o escribe la carrera.');
+      if (datos.agrupacion.length < 3) throw new Error('Escribe el nombre de la agrupación o representante.');
+      if (datos.delegado.length < 3) throw new Error('Escribe el nombre del delegado responsable.');
+      if (datos.driveUrl && !urlValida(datos.driveUrl)) throw new Error('El enlace de material no es una URL válida.');
+
+      for (const c of CATEGORIAS) for (let n = 1; n <= CUPOS_POR_CATEGORIA; n++) {
+        const v = (f) => $(`#${c.id}_${n}_${f}`).value.trim();
+        const nombre = v('nombre'), presentacion = v('presentacion');
+        if (!nombre && (presentacion || pistasNuevas[`${c.id}_${n}`])) throw new Error(`Falta el nombre del participante ${n} en ${c.nombre}.`);
+        if (!nombre) continue;
+        const k = `${c.id}_${n}`;
+        const previo = modo === 'editar' ? misParticipantes.find((p) => p.categoria === c.id && p.slot === n) : null;
+        if (!fotosNuevas[k] && !previo?.tieneFoto) throw new Error(`Falta la foto de ${nombre} (${c.nombre}).`);
+        datos.participantes.push({ categoria: c.id, slot: n, nombre, presentacion, foto: fotosNuevas[k] || null, pista: pistasNuevas[k] || null });
+      }
+      if (!datos.participantes.length) throw new Error('Registra al menos un participante.');
+      if (!$('#chkAcepto').checked) throw new Error('Debes aceptar el reglamento de la Gala.');
+      return datos;
+    }
+
+    // ---------------- Guardar (transacción atómica) ----------------
+    /**
+     * Valida y guarda en una sola transacción:
+     *  1) Que la carrera no tenga ya un registro activo (ID del documento = carrera).
+     *  2) inscripciones/{carreraId} con estado "pendiente" y fechaRegistro.
+     *  3) participantes/{carreraId}_{categoria}_{1|2} (máx. 6, IDs fijos).
+     */
+    async function guardar(datos) {
+      const id = modo === 'nuevo' ? slug(datos.carrera) : inscripcion.id;
+      const ref = doc(db, 'inscripciones', id);
+      const slotIds = CATEGORIAS.flatMap((c) => Array.from({ length: CUPOS_POR_CATEGORIA }, (_, i) => `${id}_${c.id}_${i + 1}`));
+      const base = {
+        agrupacion: datos.agrupacion, delegado: datos.delegado, celular: datos.celular,
+        driveUrl: datos.driveUrl, totalParticipantes: datos.participantes.length, aceptaReglamento: true,
+      };
+      let codigo, borrados = [];
+      await runTransaction(db, async (tx) => {
+        // 1) Lecturas (Firestore exige leer todo antes de escribir)
+        const actual = await tx.get(ref);
+        const previos = await Promise.all(slotIds.map((s) => tx.get(doc(db, 'participantes', s))));
+        const nuevos = new Set(datos.participantes.map((p) => `${id}_${p.categoria}_${p.slot}`));
+        const aBorrar = previos.filter((s) => s.exists() && !nuevos.has(s.id));
+        const fotosABorrar = await Promise.all(aBorrar.map((s) => tx.get(doc(db, 'fotos', s.id))));
+
+        // 2) Validación de doble inscripción
+        if (modo === 'nuevo') {
+          if (actual.exists() && actual.data().estado !== 'rechazado') {
+            throw Object.assign(new Error(`${datos.carrera} ya tiene una inscripción activa.`), { code: 'ya-inscrita' });
+          }
+          codigo = codigoRegistro();
+          tx.set(ref, {
+            ...base, carrera: datos.carrera, carreraId: id, codigo, estado: 'pendiente',
+            uid: user.uid, email: user.email, fechaRegistro: serverTimestamp(),
+          });
+        } else {
+          const est = actual.exists() ? actual.data().estado : null;
+          if (!['pendiente', 'confirmado'].includes(est)) throw new Error('Esta inscripción ya no se puede editar.');
+          if (evento.edicionAbierta === false && perfil.rol !== 'admin') throw new Error('La organización cerró la edición de participantes.');
+          codigo = actual.data().codigo;
+          tx.update(ref, {
+            ...base, actualizado: serverTimestamp(),
+            // si ya estaba confirmada, se avisa a la organización que hubo cambios
+            ...(est === 'confirmado' && perfil.rol !== 'admin' ? { editadoTrasConfirmar: true } : {}),
+          });
+        }
+
+        // 3) Participantes quitados (y sus fotos)
+        aBorrar.forEach((s) => tx.delete(s.ref));
+        borrados = aBorrar.filter((s) => s.data().tienePista).map((s) => s.id);
+        fotosABorrar.forEach((f) => { if (f.exists()) tx.delete(f.ref); });
+
+        // 4) Participantes + fotos nuevas
+        datos.participantes.forEach((p) => {
+          const pid = `${id}_${p.categoria}_${p.slot}`;
+          const ant = previos.find((s) => s.id === pid);
+          const antData = ant?.exists() ? ant.data() : {};
+          if (p.foto) tx.set(doc(db, 'fotos', pid), { foto: p.foto, carreraId: id, actualizado: serverTimestamp() });
+          tx.set(doc(db, 'participantes', pid), {
+            categoria: p.categoria, slot: p.slot, nombre: p.nombre, presentacion: p.presentacion, driveUrl: antData.driveUrl || '',
+            tienePista: !!antData.tienePista, pistaNombre: antData.pistaNombre || '', pistaDuracion: antData.pistaDuracion || 0,
+            carreraId: id, carrera: modo === 'nuevo' ? datos.carrera : inscripcion.carrera,
+            tieneFoto: !!p.foto || !!antData.tieneFoto,
+            fotoV: p.foto ? Date.now() : (antData.fotoV || 0),   // versión: invalida la caché de fotos
+            votosPublico: 0, sumaPublico: 0, creado: serverTimestamp(),
+          });
+        });
+      });
+      return { codigo, id, borrados };
+    }
+
+    // ---------------- Pistas: se suben DESPUÉS de guardar (no caben en la transacción) ----------------
+    async function procesarPistas(id, participantes, borrados) {
+      for (const pid of borrados) await borrarPista(pid).catch(() => {});
+      const conPista = participantes.filter((p) => p.pista);
+      if (!conPista.length) return [];
+      const fallos = [];
+      const caja = $('#subiendo'); caja.classList.remove('hidden');
+      for (let i = 0; i < conPista.length; i++) {
+        const p = conPista[i], pid = `${id}_${p.categoria}_${p.slot}`;
+        $('#subTxt').textContent = `Subiendo pista ${i + 1} de ${conPista.length}: ${p.nombre}`;
+        try {
+          const ficha = await subirPista(pid, id, p.pista.file, p.pista.duracion, (x) => {
+            $('#subBarra').style.width = `${((i + x) / conPista.length) * 100}%`;
+          });
+          await updateDoc(doc(db, 'participantes', pid), { tienePista: true, pistaNombre: ficha.nombre, pistaDuracion: ficha.duracion });
+        } catch (e) {
+          console.error('Fallo al subir pista', pid, e.etapa, e.code, e);
+          fallos.push({ ...p, pid, motivo: motivoFalloPista(e), etapa: e.etapa });
+        }
+      }
+      caja.classList.add('hidden'); $('#subBarra').style.width = '0%';
+      return fallos;
+    }
+
+    $('#fInsc').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      let datos;
+      try { datos = leerFormulario(); } catch (err) { return toast(err.message, 'error'); }
+      const btn = $('#btnEnviar'); btn.disabled = true; const txt = btn.textContent; btn.textContent = 'Guardando…';
+      try {
+        if (!db) { // modo demostración
+          mostrarComprobante({ ...datos, codigo: codigoRegistro(), estado: 'pendiente', fechaRegistro: new Date() }, datos.participantes.map((p) => ({ ...p, fotoSrc: p.foto })));
+          toast('Modo demostración: configura Firebase para guardar de verdad.', 'info');
+        } else {
+          const nuevo = modo === 'nuevo';
+          const { codigo, id, borrados } = await guardar(datos);
+          const fallos = await procesarPistas(id, datos.participantes, borrados);
+          pistasPendientes = fallos.map((f) => ({ ...f, carreraId: id }));
+          if (fallos.length) toast(`Se guardó la inscripción, pero falló la pista de ${fallos.map((f) => f.nombre).join(', ')} (${fallos[0].motivo}). Puedes reintentar desde tu panel.`, 'error', 10000);
+          if (fallos.length && inscripcion) pintarEstado();
+          toast(nuevo ? '¡Inscripción enviada!' : 'Cambios guardados.');
+          if (nuevo) {
+            explosionConfeti();
+            mostrarComprobante({ ...datos, codigo, estado: 'pendiente', fechaRegistro: new Date() }, datos.participantes.map((p) => ({ ...p, fotoSrc: p.foto })));
+          } else pintarEstado();
+        }
+      } catch (err) {
+        toast(err.code === 'ya-inscrita' ? err.message : mensajeError(err), 'error', 5000);
+      } finally { btn.disabled = false; btn.textContent = txt; }
+    });
+
+    // ---------------- Vista de estado ----------------
+    const esAdminEditando = () => perfil.rol === 'admin' && !!carreraParam;
+    const puedeEditar = (i) => esAdminEditando() || (['pendiente', 'confirmado'].includes(i.estado) && evento.edicionAbierta !== false);
+    function pintarEstado() {
+      const i = inscripcion;
+      const info = {
+        pendiente: ['badge-pendiente', '⏳ Pendiente', 'La organización está revisando tu inscripción. Puedes editarla mientras tanto.'],
+        confirmado: ['badge-confirmado', '✓ Confirmado', evento.edicionAbierta === false
+          ? '¡Tu carrera ya figura en la lista oficial de la Gala! La edición de participantes está cerrada.'
+          : '¡Tu carrera ya figura en la lista oficial de la Gala! Aún puedes corregir nombres, fotos y pistas; la organización verá los cambios.'],
+        rechazado: ['badge-rechazado', '✕ Observada', 'La organización observó tu inscripción. Corrige y vuelve a inscribirte.'],
+      }[i.estado] || ['badge-pendiente', i.estado, ''];
+      $('#vEstado').innerHTML = `
+        <div class="card p-6 sm:p-8">
+          ${esAdminEditando() ? `<p class="text-xs text-amber-300 mb-3">👑 Estás editando como organización · <a href="admin.html#inscripciones" class="underline">volver al panel</a></p>` : ''}
+          <div class="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <p class="eyebrow">${esAdminEditando() ? 'Inscripción' : 'Tu inscripción'}</p>
+              <h2 class="font-display text-3xl mt-1">${esc(i.carrera)}</h2>
+              <p class="text-white/60 text-sm">${esc(i.agrupacion)}</p>
+            </div>
+            <span class="badge ${info[0]}">${info[1]}</span>
+          </div>
+          <p class="text-white/70 text-sm mt-4">${info[2]}</p>
+          ${i.motivo ? `<p class="mt-3 text-sm text-[#ff9db0]"><b>Motivo:</b> ${esc(i.motivo)}</p>` : ''}
+          <div class="linea-oro my-6 opacity-50"></div>
+          <div class="grid grid-cols-2 gap-4 text-sm">
+            <div><p class="label">Código de registro</p><p class="font-display text-2xl text-oro tracking-wide">${esc(i.codigo)}</p></div>
+            <div><p class="label">Fecha de registro</p><p class="text-white/80">${fmtFecha(i.fechaRegistro)}</p></div>
+          </div>
+          <div class="flex flex-wrap gap-3 mt-6">
+            <button id="btnVerComp" class="btn btn-oro btn-sm">🎟 Ver comprobante</button>
+            ${puedeEditar(i) ? `<button id="btnEditar" class="btn btn-ghost btn-sm">✎ Editar participantes</button>` : ''}
+            ${i.estado === 'rechazado' ? `<button id="btnReinscribir" class="btn btn-ghost btn-sm">↻ Inscribir de nuevo</button>` : ''}
+          </div>
+        </div>
+        ${pistasPendientes.length ? `<div class="card p-5 border-neonr/50">
+          <p class="font-semibold text-[#ff9db0]">⚠️ ${pistasPendientes.length === 1 ? 'Una pista no se pudo subir' : pistasPendientes.length + ' pistas no se pudieron subir'}</p>
+          <ul class="text-xs text-white/65 mt-2 space-y-1">${pistasPendientes.map((f) => `<li>🎵 <b>${esc(f.nombre)}</b> — ${esc(f.motivo)}${f.etapa ? ` <span class="text-white/40">(${esc(f.etapa)})</span>` : ''}</li>`).join('')}</ul>
+          <button id="btnReintentar" class="btn btn-oro btn-sm mt-4">↻ Reintentar subida</button>
+          <p class="text-[11px] text-white/40 mt-2">No cierres ni recargues la página: si lo haces, tendrás que elegir los archivos otra vez con “Editar”.</p>
+        </div>` : ''}
+        <div class="card p-6 sm:p-8">
+          <div class="flex items-center justify-between mb-4">
+            <h3 class="font-display text-2xl">Participantes</h3>
+            <span class="badge ${misParticipantes.length === TOTAL_CUPOS ? 'badge-confirmado' : 'badge-pendiente'}">${misParticipantes.length} / ${TOTAL_CUPOS}</span>
+          </div>
+          <div class="grid sm:grid-cols-3 gap-4">
+            ${CATEGORIAS.map((c) => {
+              const ps = misParticipantes.filter((p) => p.categoria === c.id).sort((a, b) => a.slot - b.slot);
+              return `<div class="min-w-0 rounded-xl border border-oro/15 p-4 bg-black/20">
+                <p class="text-oro2 font-semibold text-sm">${c.icono} ${c.nombre}</p>
+                <ul class="mt-2 space-y-2 text-sm">
+                  ${ps.map((p) => `<li class="flex items-center gap-3">
+                      ${fotosMias[p.id] ? `<img src="${fotosMias[p.id]}" alt="" class="w-11 h-14 rounded-lg object-cover border border-oro/40 shrink-0">`
+                        : `<span class="w-11 h-14 rounded-lg grid place-items-center bg-white/5 text-xs text-white/40 shrink-0">${p.tieneFoto ? '…' : iniciales(p.nombre)}</span>`}
+                      <div class="min-w-0"><p class="text-white truncate">${esc(p.nombre)}</p>${p.presentacion ? `<p class="text-xs text-white/50 italic truncate">«${esc(p.presentacion)}»</p>` : ''}
+                      ${p.tieneFoto ? '' : '<p class="text-[11px] text-[#ff9db0]">Falta foto</p>'}
+                      <p class="text-[11px] ${p.tienePista ? 'text-white/50' : 'text-white/30'} truncate">${p.tienePista ? '🎵 ' + esc(p.pistaNombre || 'Pista subida') : '🎵 Sin pista'}</p></div></li>`).join('')
+                    || '<li class="text-white/35 text-xs">Sin registrar</li>'}
+                </ul></div>`;
+            }).join('')}
+          </div>
+        </div>`;
+      $('#btnReintentar')?.addEventListener('click', async (e) => {
+        e.target.disabled = true;
+        const lista = pistasPendientes; pistasPendientes = [];
+        const fallos = await procesarPistas(lista[0].carreraId, lista, []);
+        pistasPendientes = fallos.map((f) => ({ ...f, carreraId: lista[0].carreraId }));
+        toast(fallos.length ? `Siguen fallando: ${fallos.map((f) => f.nombre).join(', ')} (${fallos[0].motivo})` : '¡Pistas subidas!', fallos.length ? 'error' : 'ok', 8000);
+        pintarEstado();
+      });
+      $('#btnVerComp').onclick = () => mostrarComprobante(i, misParticipantes.map((p) => ({ ...p, fotoSrc: fotosMias[p.id] })));
+      $('#btnEditar')?.addEventListener('click', () => abrirFormulario('editar', i));
+      $('#btnReinscribir')?.addEventListener('click', () => { inscripcion = null; abrirFormulario('nuevo', i); });
+      vistas('vEstado');
+    }
+
+    // ---------------- Comprobante ----------------
+    let codigoActual = '';
+    function mostrarComprobante(i, participantes) {
+      codigoActual = i.codigo;
+      const filas = CATEGORIAS.map((c) => {
+        const ps = participantes.filter((p) => p.categoria === c.id).sort((a, b) => a.slot - b.slot);
+        return `<tr><td style="padding:6px 0;color:#F5D77A;vertical-align:top;width:40%;font-size:13px">${c.icono} ${c.nombre}</td>
+          <td style="padding:6px 0;font-size:13px;color:#fff">${ps.map((p) => `<div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">${p.fotoSrc ? `<img src="${p.fotoSrc}" style="width:30px;height:40px;object-fit:cover;border-radius:5px;border:1px solid #D4AF37">` : ''}<span>${esc(p.nombre)}</span></div>`).join('') || '<span style="color:#666">—</span>'}</td></tr>`;
+      }).join('');
+      $('#comprobante').innerHTML = `
+        <div class="ticket p-7 sm:p-8 text-white" style="font-family:Poppins,sans-serif">
+          <div style="text-align:center">
+            <p style="font-size:10px;letter-spacing:.35em;color:#D4AF37;font-weight:600">COMPROBANTE OFICIAL DE INSCRIPCIÓN</p>
+            <p style="font-family:'Playfair Display',serif;font-size:28px;font-weight:800;color:#F5D77A;margin-top:8px;line-height:1.1">Salesian Fashion Week 2026</p>
+            <p style="font-size:12px;color:#9aa0ab;margin-top:4px">Universidad Salesiana de Bolivia</p>
+          </div>
+          <div style="height:1px;background:#D4AF37;opacity:.4;margin:20px 0"></div>
+          <div style="text-align:center">
+            <p style="font-size:11px;color:#9aa0ab;letter-spacing:.2em">CÓDIGO DE REGISTRO</p>
+            <p style="font-family:'Playfair Display',serif;font-size:clamp(22px,7.5vw,34px);white-space:nowrap;font-weight:800;color:#D4AF37;letter-spacing:.04em">${esc(i.codigo)}</p>
+            <p style="display:inline-block;margin-top:6px;font-size:11px;font-weight:700;letter-spacing:.15em;padding:4px 12px;border-radius:99px;border:1px solid #FBBF24;color:#FBBF24">${esc((i.estado || 'pendiente').toUpperCase())}</p>
+          </div>
+          <table style="width:100%;margin-top:20px;font-size:13px;border-collapse:collapse">
+            <tr><td style="padding:5px 0;color:#9aa0ab;width:40%">Carrera</td><td style="padding:5px 0;font-weight:600">${esc(i.carrera)}</td></tr>
+            <tr><td style="padding:5px 0;color:#9aa0ab">Agrupación</td><td style="padding:5px 0">${esc(i.agrupacion)}</td></tr>
+            <tr><td style="padding:5px 0;color:#9aa0ab">Delegado</td><td style="padding:5px 0">${esc(i.delegado)}</td></tr>
+            <tr><td style="padding:5px 0;color:#9aa0ab">Fecha de registro</td><td style="padding:5px 0">${fmtFecha(i.fechaRegistro)}</td></tr>
+          </table>
+          <div style="height:1px;background:#D4AF37;opacity:.25;margin:16px 0"></div>
+          <table style="width:100%;border-collapse:collapse">${filas}</table>
+          <p style="margin-top:20px;font-size:11px;color:#8b919c;text-align:center">Presenta este código a la organización. La inscripción será oficial cuando figure como <b style="color:#F5D77A">Confirmada</b>.</p>
+        </div>`;
+      $('#modal').classList.remove('hidden');
+    }
+    $('#btnCerrar').onclick = () => $('#modal').classList.add('hidden');
+    $('#modal').onclick = (e) => { if (e.target.id === 'modal') $('#modal').classList.add('hidden'); };
+    $('#btnPrint').onclick = () => print();
+    $('#btnPNG').onclick = async () => {
+      if (!window.html2canvas) return toast('Cargando generador de imagen, intenta de nuevo…', 'info');
+      const canvas = await html2canvas($('#comprobante'), { backgroundColor: '#0A0E17', scale: 2, useCORS: true });
+      canvas.toBlob((b) => {
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(b); a.download = `Comprobante-${codigoActual}.png`; a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+      });
+    };
+
+    // ---------------- Arranque ----------------
+    // El admin puede editar cualquier carrera abriendo panel.html?carrera=ID
+    const carreraParam = new URLSearchParams(location.search).get('carrera');
+    if (!db) {
+      abrirFormulario('nuevo');
+    } else {
+      escucharEvento((ev) => {
+        evento = ev;
+        if (!$('#fInsc').classList.contains('hidden')) pintarSelector($('#selCarrera').value);
+        else if (inscripcion) pintarEstado();
+      });
+      // Todas las inscripciones (para bloquear carreras ya tomadas)
+      onSnapshot(collection(db, 'inscripciones'), (s) => {
+        ocupadas = new Map(s.docs.map((d) => [d.id, d.data().estado]));
+        if (modo === 'nuevo' && !$('#fInsc').classList.contains('hidden')) pintarSelector($('#selCarrera').value);
+      });
+      // La inscripción de este encargado (tiempo real: ve cuando lo confirman)
+      const fuente = esAdminEditando()
+        ? query(collection(db, 'inscripciones'), where('carreraId', '==', carreraParam))
+        : query(collection(db, 'inscripciones'), where('uid', '==', user.uid));
+      onSnapshot(fuente, (s) => {
+        if (s.empty) {
+          inscripcion = null;
+          if (esAdminEditando()) { $('#vCargando').innerHTML = '<p class="card p-6 text-center text-white/60">No existe esa inscripción.</p>'; return; }
+          if ($('#fInsc').classList.contains('hidden')) abrirFormulario('nuevo');
+          return;
+        }
+        const d = s.docs[0];
+        const cambioDeCarrera = inscripcion?.id !== d.id;
+        inscripcion = { id: d.id, ...d.data() };
+        if (cambioDeCarrera) {
+          offParticipantes?.(); offFotos?.();
+          offFotos = onSnapshot(query(collection(db, 'fotos'), where('carreraId', '==', d.id)), (fs) => {
+            fotosMias = Object.fromEntries(fs.docs.map((x) => [x.id, x.data().foto]));
+            if ($('#fInsc').classList.contains('hidden')) pintarEstado();
+          });
+          offParticipantes = onSnapshot(query(collection(db, 'participantes'), where('carreraId', '==', d.id)), (ps) => {
+            misParticipantes = ps.docs.map((x) => ({ id: x.id, ...x.data() }));
+            if ($('#fInsc').classList.contains('hidden')) pintarEstado();
+          });
+        }
+        if ($('#fInsc').classList.contains('hidden') || modo === 'nuevo') pintarEstado();
+      }, (e) => toast(mensajeError(e), 'error'));
+    }
+  </script>
+</body>
+</html>

@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0A0E17">
+  <title>Control de premiación · Salesian Fashion Week 2026</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Kaushan+Script&family=Playfair+Display:ital,wght@0,600;0,800;1,700&family=Poppins:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="assets/theme.css">
+  <link rel="stylesheet" href="assets/tw.css">
+  <!-- Si la página no logra arrancar (archivos desactualizados), avisa en pantalla en vez de quedar vacía -->
+  <script>
+    window.addEventListener('error', function (e) { if (!window.__errorCarga) window.__errorCarga = e.message || 'error'; });
+    setTimeout(function () {
+      if (window.__paginaLista) return;
+      var d = document.createElement('div');
+      d.style.cssText = 'position:fixed;left:16px;right:16px;bottom:16px;z-index:9999;background:#2a0a12;border:1px solid #ff2d55;color:#ffd0da;padding:16px 20px;border-radius:14px;font:15px/1.5 Poppins,system-ui,sans-serif;max-width:760px;margin:0 auto';
+      d.innerHTML = '<b style="color:#fff">⚠️ La página no pudo cargar.</b><br>1) Presiona <b>Ctrl + Shift + R</b>.<br>2) Si sigue igual, en tu carpeta faltan archivos actualizados (sobre todo los de <b>js/</b>): vuelve a copiarlos y ejecuta <b>firebase deploy</b>.' +
+        (window.__errorCarga ? '<br><small style="opacity:.75">Detalle técnico: ' + String(window.__errorCarga).replace(/</g, '&lt;') + '</small>' : '');
+      document.body.appendChild(d);
+    }, 6000);
+  </script>
+</head>
+<!-- =============================================================
+     CONTROL REMOTO DE LA PREMIACIÓN (admin y jurados)
+     Elige la categoría y avanza paso a paso. La pantalla gigante
+     (pantalla.html) muestra cada momento al instante. Varios
+     controladores pueden estar abiertos a la vez: todos ven y
+     mueven el mismo paso.
+     ============================================================= -->
+<body class="fondo-gala min-h-[100svh]">
+  <div id="nav"></div>
+
+  <main class="capa max-w-2xl mx-auto px-4 py-6 sm:py-10 space-y-5">
+    <header>
+      <p class="eyebrow">Ceremonia de premiación</p>
+      <h1 class="font-display text-3xl sm:text-4xl mt-1"><span class="texto-oro">Control remoto</span> 🏆</h1>
+    </header>
+
+    <!-- En curso -->
+    <section id="enCurso" class="hidden card p-6"></section>
+
+    <!-- Preparar -->
+    <section id="preparar" class="card p-6 space-y-5">
+      <h2 class="font-display text-2xl">Preparar categoría</h2>
+      <div>
+        <p class="label">Categoría</p>
+        <div id="cats" class="grid grid-cols-3 gap-2"></div>
+      </div>
+      <div>
+        <p class="label">Cantidad de finalistas</p>
+        <div id="cantidades" class="grid grid-cols-3 gap-2"></div>
+      </div>
+      <div>
+        <div class="flex items-center justify-between">
+          <p class="label !mb-0">Finalistas</p>
+          <button id="btnVer" class="text-xs text-oro2 underline underline-offset-4">Mostrar resultados</button>
+        </div>
+        <div id="vistaPrevia" class="mt-2 rounded-xl border border-white/10 bg-black/30 p-3 text-sm"></div>
+      </div>
+      <button id="btnIniciar" class="btn btn-oro w-full text-lg">Iniciar premiación</button>
+    </section>
+
+  </main>
+
+  <script type="module">
+    window.__paginaLista = true; // solo se ejecuta si todos los archivos importados cargaron bien
+    import { montarNavbar, CATEGORIAS, $, $$, esc, categoria, fmtNum, toast, calcularRanking, contarVotos } from './js/ui.js';
+    import { db, CONFIG_LISTO, requiereRol, escucharEvento, escucharVotacion, salir, mensajeError } from './js/core.js';
+    import { construirPasos, textoPaso } from './js/ceremonia.js';
+    import { collection, doc, query, where, onSnapshot, setDoc, updateDoc, serverTimestamp, arrayUnion }
+      from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+
+    if (!CONFIG_LISTO) {
+      montarNavbar('');
+      document.querySelector('main').innerHTML = `<div class="card p-8 text-center"><p class="font-display text-2xl">Configura Firebase primero</p>
+        <p class="text-white/60 text-sm mt-2">Mientras tanto puedes ensayar en <a class="text-oro2 underline" href="pantalla.html?ensayo">pantalla.html?ensayo</a>.</p></div>`;
+      throw new Error('sin-config');
+    }
+    let user, perfil;
+    try { ({ user, perfil } = await requiereRol(['admin', 'jurado'])); } catch { throw new Error('stop'); }
+    montarNavbar('', { usuario: perfil.email, salir });
+
+    const refCer = doc(db, 'config', 'ceremonia');
+    let evento = {}, participantes = [], calificaciones = [], confirmadas = new Set(), cer = null;
+    let votos = [], votacion = { categoria: null };
+    let catSel = CATEGORIAS[0].id, cantidad = 4, verResultados = false;
+
+    // ---------- Cálculo de finalistas ----------
+    function finalistas() {
+      const filas = calcularRanking(
+        participantes.filter((p) => p.categoria === catSel && confirmadas.has(p.carreraId)),
+        calificaciones, evento.pesoJurado, contarVotos(votos),
+      ).filter((r) => r.final > 0).slice(0, cantidad);
+      return filas.map((r, i) => ({
+        id: r.id, nombre: r.nombre, carrera: r.carrera, presentacion: r.presentacion || '',
+        final: Number(r.final.toFixed(3)), juradoProm: Number(r.juradoProm.toFixed(2)), publicoProm: Number(r.publicoProm.toFixed(2)),
+        votos: r.votos, tieneFoto: !!r.tieneFoto, fotoV: r.fotoV || 0, puesto: i + 1,
+      }));
+    }
+
+    // ---------- Panel de preparación ----------
+    function pintarPreparar() {
+      const premiadas = new Set(cer?.premiadas || []);
+      $('#cats').innerHTML = CATEGORIAS.map((c) => `
+        <button data-c="${c.id}" class="rounded-xl border py-3 text-sm transition ${catSel === c.id ? 'border-oro bg-oro/15 text-oro2 font-semibold' : 'border-white/15 text-white/70'}">
+          <span class="block text-2xl">${c.icono}</span>${c.nombre}${premiadas.has(c.id) ? '<span class="block text-[10px] text-emerald-300 mt-0.5">✓ premiada</span>' : ''}</button>`).join('');
+      $$('#cats button').forEach((b) => (b.onclick = () => { catSel = b.dataset.c; pintarPreparar(); }));
+      $('#cantidades').innerHTML = [2, 3, 4].map((n) => `
+        <button data-n="${n}" class="rounded-xl border py-2.5 text-sm transition ${cantidad === n ? 'border-oro bg-oro/15 text-oro2 font-semibold' : 'border-white/15 text-white/70'}">${n} finalistas</button>`).join('');
+      $$('#cantidades button').forEach((b) => (b.onclick = () => { cantidad = Number(b.dataset.n); pintarPreparar(); }));
+
+      const f = finalistas();
+      $('#btnVer').textContent = verResultados ? 'Ocultar resultados' : 'Mostrar resultados';
+      $('#vistaPrevia').innerHTML = !f.length ? '<p class="text-white/45">Aún no hay participantes calificados en esta categoría.</p>'
+        : f.map((x) => `<div class="flex justify-between gap-3 py-1 border-b border-white/5 last:border-0">
+            <span class="truncate">${verResultados ? `<b class="text-oro2">${x.puesto}°</b> ` : '• '}${esc(x.nombre)} <span class="text-white/45">· ${esc(x.carrera)}</span></span>
+            <span class="tabular-nums text-white/60">${verResultados ? fmtNum(x.final, 2) : '••••'}</span></div>`).join('')
+          + (f.length < cantidad ? `<p class="text-[11px] text-amber-300 mt-2">Solo hay ${f.length} calificados: la ceremonia usará ${f.length}.</p>` : '');
+      const nombre = categoria(catSel).nombre;
+      $('#btnIniciar').textContent = `🎬 Iniciar premiación: ${nombre}`;
+      $('#btnIniciar').disabled = !f.length;
+    }
+    $('#btnVer').onclick = () => { verResultados = !verResultados; pintarPreparar(); };
+
+    $('#btnIniciar').onclick = async () => {
+      const f = finalistas();
+      if (!f.length) return;
+      if (cer?.activa && !confirm('Hay una premiación en curso. ¿Reemplazarla por esta categoría?')) return;
+      if (votacion.categoria === catSel && !confirm('La votación del público de esta categoría sigue abierta. ¿Iniciar igual?')) return;
+      try {
+        await setDoc(refCer, {
+          activa: true, categoria: catSel, finalistas: f, paso: 0,
+          iniciada: serverTimestamp(), iniciadaPor: perfil.nombre,
+        }, { merge: true });
+        toast('¡Premiación iniciada! Mira la pantalla gigante.');
+        scrollTo({ top: 0, behavior: 'smooth' });
+      } catch (e) { toast(mensajeError(e), 'error'); }
+    };
+
+    // ---------- Control en curso ----------
+    function pintarEnCurso() {
+      const box = $('#enCurso');
+      if (!cer?.activa) { box.classList.add('hidden'); return; }
+      box.classList.remove('hidden');
+      const n = cer.finalistas.length, pasos = construirPasos(n), k = cer.paso || 0;
+      const actual = pasos[k], sig = pasos[k + 1];
+      const c = categoria(cer.categoria);
+      const esGanador = sig?.tipo === 'ganador';
+      box.innerHTML = `
+        <div class="flex items-center justify-between gap-3">
+          <div><span class="badge badge-vivo pulso">En pantalla</span>
+            <h2 class="font-display text-2xl mt-2">${c.icono} ${esc(c.nombre)}</h2></div>
+          <p class="text-white/50 text-sm tabular-nums">Paso ${k + 1} / ${pasos.length}</p>
+        </div>
+        <div class="barra mt-3"><span style="width:${((k + 1) / pasos.length) * 100}%"></span></div>
+        <p class="text-sm text-white/60 mt-4">Ahora se ve: <b class="text-white">${textoPaso(actual, n).replace(/^\S+\s/, '')}</b></p>
+        ${sig ? `<button id="btnSig" class="btn w-full mt-5 text-lg py-5 ${esGanador ? 'btn-amarillo !rounded-full animate-pulse' : 'btn-oro'}">${textoPaso(sig, n)}</button>`
+          : `<p class="mt-5 text-center text-oro2 font-semibold">✨ Premiación de ${esc(c.nombre)} completa</p>`}
+        <div class="grid grid-cols-2 gap-3 mt-3">
+          <button id="btnAnt" class="btn btn-ghost btn-sm" ${k === 0 ? 'disabled' : ''}>◀ Paso anterior</button>
+          <button id="btnFin" class="btn btn-peligro btn-sm">■ Terminar y volver</button>
+        </div>
+        ${esGanador ? '<p class="text-[11px] text-white/45 text-center mt-3">Deja sonar el redoble unos segundos antes de tocar 😉</p>' : ''}
+        <p class="text-[11px] text-white/35 mt-3">Iniciada por ${esc(cer.iniciadaPor || '—')}</p>`;
+      $('#btnSig')?.addEventListener('click', async (e) => {
+        e.target.disabled = true;
+        const nuevo = { paso: k + 1 };
+        if (sig.tipo === 'ganador') nuevo.premiadas = arrayUnion(cer.categoria);
+        try { await updateDoc(refCer, nuevo); navigator.vibrate?.(40); } catch (err) { toast(mensajeError(err), 'error'); e.target.disabled = false; }
+      });
+      $('#btnAnt').onclick = () => updateDoc(refCer, { paso: Math.max(0, k - 1) }).catch((e) => toast(mensajeError(e), 'error'));
+      $('#btnFin').onclick = () => {
+        if (!confirm('¿Terminar la premiación y volver a la pantalla normal?')) return;
+        updateDoc(refCer, { activa: false }).catch((e) => toast(mensajeError(e), 'error'));
+      };
+    }
+
+    // ---------- Tiempo real ----------
+    escucharEvento((ev) => { evento = ev; pintarPreparar(); });
+    const err = (e) => toast(mensajeError(e), 'error');
+    onSnapshot(refCer, (s) => { cer = s.exists() ? s.data() : null; pintarEnCurso(); pintarPreparar(); }, err);
+    onSnapshot(collection(db, 'participantes'), (s) => { participantes = s.docs.map((d) => ({ id: d.id, ...d.data() })); pintarPreparar(); }, err);
+    onSnapshot(collection(db, 'calificaciones'), (s) => { calificaciones = s.docs.map((d) => d.data()); pintarPreparar(); }, err);
+    onSnapshot(collection(db, 'votosCategoria'), (s) => { votos = s.docs.map((d) => d.data()); pintarPreparar(); }, err);
+    escucharVotacion((v) => { votacion = v; });
+    onSnapshot(query(collection(db, 'inscripciones'), where('estado', '==', 'confirmado')),
+      (s) => { confirmadas = new Set(s.docs.map((d) => d.id)); pintarPreparar(); }, err);
+  </script>
+</body>
+</html>

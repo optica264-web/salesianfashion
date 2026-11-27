@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0A0E17">
+  <title>Mesa del jurado · Salesian Fashion Week 2026</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Kaushan+Script&family=Playfair+Display:ital,wght@0,600;0,800;1,700&family=Poppins:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="assets/theme.css">
+  <link rel="stylesheet" href="assets/tw.css">
+  <!-- Si la página no logra arrancar (archivos desactualizados), avisa en pantalla en vez de quedar vacía -->
+  <script>
+    window.addEventListener('error', function (e) { if (!window.__errorCarga) window.__errorCarga = e.message || 'error'; });
+    setTimeout(function () {
+      if (window.__paginaLista) return;
+      var d = document.createElement('div');
+      d.style.cssText = 'position:fixed;left:16px;right:16px;bottom:16px;z-index:9999;background:#2a0a12;border:1px solid #ff2d55;color:#ffd0da;padding:16px 20px;border-radius:14px;font:15px/1.5 Poppins,system-ui,sans-serif;max-width:760px;margin:0 auto';
+      d.innerHTML = '<b style="color:#fff">⚠️ La página no pudo cargar.</b><br>1) Presiona <b>Ctrl + Shift + R</b>.<br>2) Si sigue igual, en tu carpeta faltan archivos actualizados (sobre todo los de <b>js/</b>): vuelve a copiarlos y ejecuta <b>firebase deploy</b>.' +
+        (window.__errorCarga ? '<br><small style="opacity:.75">Detalle técnico: ' + String(window.__errorCarga).replace(/</g, '&lt;') + '</small>' : '');
+      document.body.appendChild(d);
+    }, 6000);
+  </script>
+</head>
+<!-- =============================================================
+     MESA DEL JURADO
+     Muestra automáticamente al participante que está en escena
+     (lo elige el admin) y permite calificar 4 criterios de 1 a 10.
+     ============================================================= -->
+<body class="fondo-gala min-h-[100svh]">
+  <canvas id="fx" aria-hidden="true"></canvas>
+  <div id="nav"></div>
+
+  <main class="capa max-w-2xl mx-auto px-4 py-8">
+    <header class="mb-6 flex items-end justify-between gap-3">
+      <div>
+        <p class="eyebrow">Mesa del jurado</p>
+        <h1 class="font-display text-3xl mt-1"><span id="hNombre" class="texto-oro">Jurado</span></h1>
+      </div>
+      <div class="flex flex-col items-end gap-2">
+        <span id="estadoBloqueo" class="badge badge-abierto pulso">Calificación abierta</span>
+        <a href="ceremonia.html" class="btn btn-ghost btn-sm">🏆 Premiación</a>
+      </div>
+    </header>
+
+    <!-- Participante en escena -->
+    <section id="escena" class="card p-6 sm:p-8 text-center min-h-[220px] grid place-items-center"></section>
+
+    <!-- Calificación -->
+    <form id="fCalif" class="card p-6 sm:p-8 mt-5 hidden space-y-6">
+      <div id="criterios" class="space-y-6"></div>
+      <div class="linea-oro opacity-50"></div>
+      <div class="flex items-center justify-between">
+        <p class="text-white/60 text-sm">Promedio</p>
+        <p class="font-display text-5xl text-oro tabular-nums" id="total">5.0</p>
+      </div>
+      <button id="btnCalif" class="btn btn-oro w-full text-lg">Enviar calificación</button>
+      <p id="yaCalif" class="hidden text-center text-xs text-oro2">✓ Ya calificaste a este participante. Puedes corregir y volver a enviar.</p>
+    </form>
+
+    <!-- Pendientes (pasarela automática: el turno pudo terminar antes de calificar) -->
+    <section id="pendientes" class="hidden mt-8"></section>
+
+    <!-- Historial -->
+    <section class="mt-8">
+      <h2 class="font-display text-2xl mb-3">Mis calificaciones</h2>
+      <div id="historial" class="card divide-y divide-white/5"></div>
+    </section>
+  </main>
+
+  <script type="module">
+    window.__paginaLista = true; // solo se ejecuta si todos los archivos importados cargaron bien
+    import { montarNavbar, CRITERIOS, $, $$, esc, categoria, fmtNum, toast } from './js/ui.js';
+    import { db, CONFIG_LISTO, requiereRol, escucharEvento, salir, mensajeError, fotoDe, fotoCacheada } from './js/core.js';
+    import { polvoDorado, explosionConfeti } from './js/fx.js';
+    import { collection, doc, getDoc, query, where, onSnapshot, setDoc, serverTimestamp }
+      from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+
+    polvoDorado($('#fx'), { cantidad: 30, reflectores: false });
+
+    let user = null, perfil = { nombre: 'Jurado (demo)' };
+    if (CONFIG_LISTO) {
+      try { ({ user, perfil } = await requiereRol(['jurado', 'admin'])); } catch { throw new Error('stop'); }
+      montarNavbar('', { usuario: perfil.email, salir });
+    } else montarNavbar('');
+    $('#hNombre').textContent = perfil.nombre;
+
+    let evento = {}, participantes = {}, misCalif = {}, actual = null;
+
+    // ---- Sliders de criterios ----
+    $('#criterios').innerHTML = CRITERIOS.map((c) => `
+      <div>
+        <div class="flex items-baseline justify-between mb-2">
+          <label for="cr_${c.id}" class="font-medium">${c.nombre}</label>
+          <span id="v_${c.id}" class="font-display text-2xl text-oro2 tabular-nums w-14 text-right">5.0</span>
+        </div>
+        <input id="cr_${c.id}" data-c="${c.id}" type="range" min="1" max="10" step="0.5" value="5" class="rango">
+        <div class="flex justify-between text-[10px] text-white/35 mt-1"><span>1</span><span>5</span><span>10</span></div>
+      </div>`).join('');
+    const actualizarTotal = () => {
+      let suma = 0;
+      $$('.rango').forEach((r) => {
+        const v = Number(r.value); suma += v;
+        r.style.setProperty('--p', `${((v - 1) / 9) * 100}%`);
+        $(`#v_${r.dataset.c}`).textContent = v.toFixed(1);
+      });
+      $('#total').textContent = (suma / CRITERIOS.length).toFixed(2);
+    };
+    $$('.rango').forEach((r) => r.addEventListener('input', actualizarTotal));
+    const ponerValores = (crit = {}) => { $$('.rango').forEach((r) => (r.value = crit[r.dataset.c] ?? 5)); actualizarTotal(); };
+    ponerValores();
+
+    // ---- Pintar participante en escena ----
+    // Si la pasarela avanzó sola, el jurado puede calificar a alguien que ya salió
+    let seleccionManual = null, pas = null;
+    function pintarPendientes() {
+      const box = $('#pendientes');
+      const pasados = pas?.orden ? pas.orden.slice(0, pas.activa ? pas.indice : pas.orden.length) : [];
+      const faltan = pasados.filter((id) => !misCalif[id] && participantes[id]);
+      box.classList.toggle('hidden', !faltan.length);
+      if (!faltan.length) return;
+      box.innerHTML = `<div class="card p-5 border-amber-300/50">
+        <p class="font-semibold text-amber-300">⏳ ${faltan.length === 1 ? 'Te falta calificar a 1 participante que ya salió' : `Te faltan calificar ${faltan.length} participantes que ya salieron`}</p>
+        <div class="flex flex-wrap gap-2 mt-3">${faltan.map((id) => `<button data-calif="${id}" class="chip !text-sm">${esc(participantes[id].nombre)}</button>`).join('')}</div></div>`;
+      $$('[data-calif]').forEach((b) => (b.onclick = () => { seleccionManual = b.dataset.calif; pintarEscena(); scrollTo({ top: 0, behavior: 'smooth' }); }));
+    }
+
+    function pintarEscena() {
+      pintarPendientes();
+      const p = participantes[seleccionManual || evento.enEscena];
+      actual = p || null;
+      const bloq = !!evento.juradoBloqueado;
+      $('#estadoBloqueo').textContent = bloq ? 'Calificación cerrada' : 'Calificación abierta';
+      $('#estadoBloqueo').className = `badge pulso ${bloq ? 'badge-rechazado' : 'badge-abierto'}`;
+      if (!p) {
+        $('#escena').innerHTML = `<div><div class="text-5xl mb-3 animate-pulse">🎬</div>
+          <p class="font-display text-2xl">Esperando la siguiente presentación…</p>
+</div>`;
+        $('#fCalif').classList.add('hidden');
+        return;
+      }
+      const c = categoria(p.categoria);
+      const src = p.tieneFoto ? fotoCacheada(p.id, p.fotoV || 0) : null;
+      if (p.tieneFoto && src === undefined) fotoDe(p.id, p.fotoV || 0).then(() => { if ((seleccionManual || evento.enEscena) === p.id) pintarEscena(); });
+      $('#escena').innerHTML = `<div class="w-full">
+        ${seleccionManual ? `<p class="text-xs text-amber-300 mb-3">Calificando a alguien que ya salió · <button id="volverEscena" class="underline">volver a quien está en escena</button></p>` : ''}
+        <span class="badge ${seleccionManual ? 'badge-pendiente' : 'badge-vivo pulso'}">${seleccionManual ? 'Pendiente' : 'En escena'}</span>
+        ${src ? `<img src="${src}" alt="" class="mx-auto mt-4 w-44 h-60 object-cover rounded-2xl border-2 border-oro/70">` : ''}
+        <p class="text-oro2 mt-4 text-sm font-semibold">${c.icono} ${c.nombre}</p>
+        <h2 class="font-display text-4xl sm:text-5xl mt-1">${esc(p.nombre)}</h2>
+        ${p.presentacion ? `<p class="italic text-white/70 mt-1">«${esc(p.presentacion)}»</p>` : ''}
+        <p class="text-white/50 text-sm mt-3">${esc(p.carrera)}</p></div>`;
+      $('#fCalif').classList.remove('hidden');
+      const mia = misCalif[p.id];
+      if ($('#fCalif').dataset.pid !== p.id) { ponerValores(mia?.criterios); $('#fCalif').dataset.pid = p.id; }
+      $('#yaCalif').classList.toggle('hidden', !mia);
+      $('#btnCalif').textContent = mia ? 'Actualizar calificación' : 'Enviar calificación';
+      $('#btnCalif').disabled = bloq;
+      $('#volverEscena')?.addEventListener('click', () => { seleccionManual = null; pintarEscena(); });
+    }
+
+    function pintarHistorial() {
+      const lista = Object.values(misCalif).sort((a, b) => (b.fecha?.seconds || 0) - (a.fecha?.seconds || 0));
+      $('#historial').innerHTML = lista.length ? lista.map((c) => {
+        const p = participantes[c.participanteId] || {};
+        return `<div class="flex items-center justify-between gap-3 px-5 py-3">
+          <div class="min-w-0"><p class="font-medium truncate">${esc(p.nombre || '—')}</p>
+          <p class="text-xs text-white/50 truncate">${categoria(p.categoria).icono} ${esc(p.carrera || '')}</p></div>
+          <p class="font-display text-xl text-oro tabular-nums">${fmtNum(c.total, 2)}</p></div>`;
+      }).join('') : `<p class="text-white/45 text-sm text-center py-6">Aún no calificaste a nadie.</p>`;
+    }
+
+    async function traer(pid) {
+      if (participantes[pid]) return;
+      try { const d = await getDoc(doc(db, 'participantes', pid)); if (d.exists()) participantes[pid] = { id: d.id, ...d.data() }; }
+      catch (e) { console.error(e); }
+    }
+
+    // ---- Enviar ----
+    $('#fCalif').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!actual) return;
+      if (!db) return toast('Modo demostración: configura Firebase para guardar.', 'info');
+      const criterios = Object.fromEntries($$('.rango').map((r) => [r.dataset.c, Number(r.value)]));
+      const total = Number((Object.values(criterios).reduce((a, b) => a + b, 0) / CRITERIOS.length).toFixed(2));
+      $('#btnCalif').disabled = true;
+      try {
+        await setDoc(doc(db, 'calificaciones', `${actual.id}_${user.uid}`), {
+          participanteId: actual.id, categoria: actual.categoria, carreraId: actual.carreraId,
+          juradoUid: user.uid, juradoNombre: perfil.nombre, criterios, total, fecha: serverTimestamp(),
+        });
+        toast(`Calificación registrada: ${total.toFixed(2)}`);
+        explosionConfeti(1800);
+        if (seleccionManual === actual.id) { seleccionManual = null; setTimeout(pintarEscena, 300); }
+      } catch (err) { toast(mensajeError(err), 'error'); }
+      finally { $('#btnCalif').disabled = !!evento.juradoBloqueado; }
+    });
+
+    // ---- Tiempo real ----
+    if (!db) { pintarEscena(); pintarHistorial(); }
+    else {
+      // Solo se lee el participante en escena (no toda la colección): ahorra lecturas en cada voto
+      escucharEvento(async (ev) => { evento = ev; if (ev.enEscena) await traer(ev.enEscena); pintarEscena(); });
+      // Pasarela automática: para la lista de "pendientes por calificar"
+      onSnapshot(doc(db, 'config', 'pasarela'), async (s) => {
+        pas = s.exists() ? s.data() : null;
+        await Promise.all((pas?.orden || []).map(traer));
+        pintarEscena();
+      });
+      onSnapshot(query(collection(db, 'calificaciones'), where('juradoUid', '==', user.uid)), (s) => {
+        misCalif = Object.fromEntries(s.docs.map((d) => [d.data().participanteId, d.data()]));
+        Promise.all(Object.keys(misCalif).map(traer)).then(() => { pintarEscena(); pintarHistorial(); });
+      });
+    }
+  </script>
+</body>
+</html>

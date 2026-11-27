@@ -1,0 +1,867 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0A0E17">
+  <title>Organización · Salesian Fashion Week 2026</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Kaushan+Script&family=Playfair+Display:ital,wght@0,600;0,800;1,700&family=Poppins:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="assets/theme.css">
+  <link rel="stylesheet" href="assets/tw.css">
+  <!-- Si la página no logra arrancar (archivos desactualizados), avisa en pantalla en vez de quedar vacía -->
+  <script>
+    window.addEventListener('error', function (e) { if (!window.__errorCarga) window.__errorCarga = e.message || 'error'; });
+    setTimeout(function () {
+      if (window.__paginaLista) return;
+      var d = document.createElement('div');
+      d.style.cssText = 'position:fixed;left:16px;right:16px;bottom:16px;z-index:9999;background:#2a0a12;border:1px solid #ff2d55;color:#ffd0da;padding:16px 20px;border-radius:14px;font:15px/1.5 Poppins,system-ui,sans-serif;max-width:760px;margin:0 auto';
+      d.innerHTML = '<b style="color:#fff">⚠️ La página no pudo cargar.</b><br>1) Presiona <b>Ctrl + Shift + R</b>.<br>2) Si sigue igual, en tu carpeta faltan archivos actualizados (sobre todo los de <b>js/</b>): vuelve a copiarlos y ejecuta <b>firebase deploy</b>.' +
+        (window.__errorCarga ? '<br><small style="opacity:.75">Detalle técnico: ' + String(window.__errorCarga).replace(/</g, '&lt;') + '</small>' : '');
+      document.body.appendChild(d);
+    }, 6000);
+  </script>
+</head>
+<!-- =============================================================
+     PANEL DE ORGANIZACIÓN (rol admin)
+     - Control de la gala en vivo (escena, votación, resultados, podio)
+     - Revisión de inscripciones (confirmar / observar / eliminar)
+     - Roles de usuarios (encargado / jurado / admin)
+     - Lista de carreras editable
+     - Exportar CSV
+     ============================================================= -->
+<body class="fondo-gala min-h-[100svh]">
+  <div id="nav"></div>
+
+  <main class="capa max-w-6xl mx-auto px-4 py-8">
+    <header class="flex flex-wrap items-end justify-between gap-4 mb-6">
+      <div>
+        <p class="eyebrow">Organización</p>
+        <h1 class="font-display text-3xl sm:text-4xl mt-1"><span class="texto-oro">Centro de control</span></h1>
+      </div>
+      <div class="flex flex-wrap gap-2">
+        <a href="ceremonia.html" class="btn btn-oro btn-sm">🏆 Ceremonia de premiación</a>
+        <a href="pantalla.html" target="_blank" class="btn btn-ghost btn-sm">🖥 Abrir pantalla gigante</a>
+      </div>
+    </header>
+
+    <nav id="tabs" class="flex gap-2 overflow-x-auto scroll-fino pb-2 mb-6"></nav>
+
+    <!-- ===== CONTROL EN VIVO ===== -->
+    <section data-panel="control" class="panel space-y-5">
+      <div class="grid lg:grid-cols-3 gap-5">
+        <div class="lg:col-span-2 space-y-3 min-w-0">
+          <div class="card p-6" id="escenaActual"></div>
+          <!-- Reproductor de la pista del participante en escena (no se re-dibuja con cada voto) -->
+          <div class="card p-4 hidden" id="reproductorEscena">
+            <div class="flex items-center gap-3">
+              <span class="text-2xl">🎵</span>
+              <div class="flex-1 min-w-0"><p class="text-xs text-white/50">Escuchar aquí</p>
+                <p id="repNombre" class="text-sm truncate text-oro2">—</p></div>
+              <button id="repCargar" class="btn btn-oro btn-sm shrink-0">▶ Cargar pista</button>
+            </div>
+            <audio id="repAudio" controls class="w-full mt-3 hidden"></audio>
+          </div>
+        </div>
+        <div class="card p-6 space-y-4" id="interruptores"></div>
+      </div>
+      <div class="card p-6" id="pasarelaAuto"></div>
+      <div class="card p-6" id="votacionPublico"></div>
+      <div class="card p-6">
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <h2 class="font-display text-2xl">Pasarela manual</h2>
+          <select id="filtroCat" class="input !w-auto !py-2 text-sm"></select>
+        </div>
+        <div id="listaEscena" class="divide-y divide-white/5"></div>
+      </div>
+    </section>
+
+    <!-- ===== INSCRIPCIONES ===== -->
+    <section data-panel="inscripciones" class="panel hidden space-y-4">
+      <div id="filtrosInsc" class="flex flex-wrap gap-2"></div>
+      <div id="listaInsc" class="grid md:grid-cols-2 gap-4"></div>
+    </section>
+
+    <!-- ===== USUARIOS ===== -->
+    <section data-panel="usuarios" class="panel hidden">
+      <div class="grid lg:grid-cols-5 gap-5">
+        <!-- Crear cuenta -->
+        <form id="fCuenta" class="lg:col-span-2 card p-6 space-y-4 self-start" novalidate>
+          <div>
+            <h2 class="font-display text-2xl">Crear cuenta</h2>
+
+          </div>
+          <div>
+            <p class="label">Tipo de cuenta</p>
+            <div id="rolesNuevo" class="grid grid-cols-3 gap-2"></div>
+          </div>
+          <div><label class="label" for="cuNombre">Nombre completo *</label>
+            <input id="cuNombre" class="input" maxlength="80" placeholder="Nombre y apellido"></div>
+          <div><label class="label" for="cuEmail">Correo *</label>
+            <input id="cuEmail" type="email" class="input" placeholder="persona@correo.com" autocomplete="off"></div>
+          <div><label class="label" for="cuPass">Contraseña temporal *</label>
+            <div class="flex gap-2">
+              <input id="cuPass" class="input font-mono" minlength="6" autocomplete="off">
+              <button id="btnGenPass" type="button" class="btn btn-ghost !px-4 shrink-0" title="Generar otra">🎲</button>
+            </div></div>
+          <div id="boxCarrera"><label class="label" for="cuCarrera">Carrera que representa</label>
+            <select id="cuCarrera" class="input"></select>
+</div>
+          <button id="btnCrearCuenta" class="btn btn-oro w-full">Crear cuenta</button>
+          <div id="credenciales" class="hidden"></div>
+        </form>
+
+        <!-- Lista -->
+        <div class="lg:col-span-3 card p-6">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <h2 class="font-display text-2xl">Cuentas</h2>
+          </div>
+          <div id="filtrosRol" class="flex flex-wrap gap-2 mt-4"></div>
+          <div id="listaUsuarios" class="divide-y divide-white/5 mt-3"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===== CARRERAS ===== -->
+    <section data-panel="carreras" class="panel hidden">
+      <div class="card p-6 max-w-2xl">
+        <h2 class="font-display text-2xl">Lista de carreras</h2>
+        <p class="text-sm text-white/55 mt-1 mb-4">Una carrera por línea.</p>
+        <textarea id="txtCarreras" rows="14" class="input font-mono text-sm"></textarea>
+        <button id="btnCarreras" class="btn btn-oro mt-4">Guardar lista</button>
+      </div>
+    </section>
+
+    <!-- ===== EXPORTAR ===== -->
+    <section data-panel="exportar" class="panel hidden">
+      <div class="card p-6 max-w-2xl space-y-3">
+        <h2 class="font-display text-2xl">Exportar datos</h2>
+        <div class="flex flex-wrap gap-3">
+          <button id="csvInsc" class="btn btn-ghost">⬇ Inscripciones y participantes</button>
+          <button id="csvRes" class="btn btn-ghost">⬇ Resultados finales</button>
+          <button id="zipPistas" class="btn btn-oro">🎵 Todas las pistas</button>
+        </div>
+        <p id="zipEstado" class="text-xs text-white/50"></p>
+        <div class="hidden">
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Reproductor de pistas -->
+  <div id="modalPista" class="modal-fondo hidden items-center" role="dialog" aria-modal="true">
+    <div class="modal-caja card p-6 w-full max-w-md my-auto text-center">
+      <p class="text-4xl">🎵</p>
+      <p id="mpTitulo" class="font-display text-xl mt-2"></p>
+      <p id="mpArchivo" class="text-xs text-white/50 mt-1 break-all"></p>
+      <audio id="mpAudio" controls class="w-full mt-4"></audio>
+      <div class="grid grid-cols-2 gap-2 mt-4">
+        <a id="mpBajar" class="btn btn-ghost btn-sm" download>⬇ Descargar</a>
+        <button id="mpCerrar" class="btn btn-ghost btn-sm">Cerrar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Visor de fotos -->
+  <div id="visor" class="modal-fondo hidden items-center" role="dialog" aria-modal="true">
+    <div class="modal-caja text-center my-auto">
+      <img id="visorImg" class="max-h-[78vh] max-w-full rounded-2xl border-2 border-oro/60 mx-auto" alt="">
+      <p id="visorTxt" class="mt-3 text-white/80"></p>
+      <button class="btn btn-ghost btn-sm mt-3" onclick="document.getElementById('visor').classList.add('hidden')">Cerrar</button>
+    </div>
+  </div>
+
+  <script type="module">
+    window.__paginaLista = true; // solo se ejecuta si todos los archivos importados cargaron bien
+    import { montarNavbar, CATEGORIAS, CARRERAS_DEFAULT, $, $$, esc, categoria, fmtFecha, fmtNum, toast, calcularRanking, claveTemporal, contarVotos, miniDesdeDataUrl } from './js/ui.js';
+    import { db, auth, CONFIG_LISTO, requiereRol, escucharEvento, salir, mensajeError, EVENTO_DEFAULT, crearCuentaAuth, fotoDe, descargarPista, borrarPista } from './js/core.js';
+    import { restanteDe, duracionPara, fmtReloj, ordenSugerido, crearMotor, abrirVotacionCategoria } from './js/pasarela.js';
+    import { sendPasswordResetEmail } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
+    import { collection, doc, getDoc, getDocs, setDoc, updateDoc, onSnapshot, writeBatch, serverTimestamp, query, where, runTransaction }
+      from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+
+    if (!CONFIG_LISTO) {
+      montarNavbar('');
+      document.querySelector('main').innerHTML = `<div class="card p-8 text-center max-w-lg mx-auto mt-10">
+        <p class="text-4xl">⚙️</p><p class="font-display text-2xl mt-3">Configura Firebase primero</p>
+        <p class="text-white/60 text-sm mt-2">Pega tus credenciales en <code class="text-oro">js/firebase-config.js</code>.</p></div>`;
+      throw new Error('sin-config');
+    }
+
+    let user, perfil;
+    try { ({ user, perfil } = await requiereRol(['admin'])); } catch { throw new Error('stop'); }
+    montarNavbar('', { usuario: perfil.email, salir });
+
+    // Crea config/evento la primera vez
+    const refEvento = doc(db, 'config', 'evento');
+    if (!(await getDoc(refEvento)).exists()) { await setDoc(refEvento, EVENTO_DEFAULT); toast('Evento inicializado.'); }
+    const cambiar = (campos) => setDoc(refEvento, campos, { merge: true }).catch((e) => toast(mensajeError(e), 'error'));
+
+    let evento = {}, inscripciones = [], participantes = [], calificaciones = [], usuarios = [];
+    let votos = [], votacion = { categoria: null, candidatos: [] }, abriendo = null;
+    let filtroInsc = 'pendiente', filtroCat = 'todas';
+
+    // ---------------- Pestañas ----------------
+    const TABS = [['control', '🎬 Control en vivo'], ['inscripciones', '📋 Inscripciones'], ['usuarios', '👥 Usuarios'], ['carreras', '🎓 Carreras'], ['exportar', '⬇ Exportar']];
+    let tab = location.hash.slice(1) || 'control';
+    const pintarTabs = () => {
+      $('#tabs').innerHTML = TABS.map(([id, t]) => {
+        const n = id === 'inscripciones' ? inscripciones.filter((i) => i.estado === 'pendiente' || i.editadoTrasConfirmar).length : 0;
+        return `<button data-t="${id}" class="chip whitespace-nowrap ${tab === id ? '!border-oro !text-oro2 !bg-oro/10' : ''}">${t}${n ? ` <span class="ml-1 bg-neonr text-white text-[10px] rounded-full px-1.5">${n}</span>` : ''}</button>`;
+      }).join('');
+      $$('#tabs button').forEach((b) => (b.onclick = () => { tab = b.dataset.t; location.hash = tab; pintarTabs(); }));
+      $$('.panel').forEach((p) => p.classList.toggle('hidden', p.dataset.panel !== tab));
+    };
+
+    // ---------------- CONTROL EN VIVO ----------------
+    const confirmadas = () => new Set(inscripciones.filter((i) => i.estado === 'confirmado').map((i) => i.id));
+    const ranking = () => calcularRanking(participantes, calificaciones, evento.pesoJurado, contarVotos(votos));
+
+    function pintarControl() {
+      actualizarReproductor();
+      pintarPasarela();
+      const filas = ranking();
+      const p = filas.find((x) => x.id === evento.enEscena);
+      $('#escenaActual').innerHTML = p ? `
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div><span class="badge badge-vivo pulso">En escena</span>
+            <h2 class="font-display text-3xl mt-3">${esc(p.nombre)}</h2>
+            <p class="text-white/60 text-sm">${categoria(p.categoria).icono} ${categoria(p.categoria).nombre} · ${esc(p.carrera)}</p></div>
+          <button id="btnRetirar" class="btn btn-ghost btn-sm">Retirar de escena</button>
+        </div>
+        <div class="grid grid-cols-2 gap-3 mt-5 text-center">
+          <div class="card p-3"><p class="text-[10px] uppercase tracking-widest text-white/45">Jurados que calificaron</p><p class="font-display text-3xl text-oro">${p.nJurado}</p></div>
+          <div class="card p-3"><p class="text-[10px] uppercase tracking-widest text-white/45">Promedio jurado</p><p class="font-display text-3xl">${fmtNum(p.juradoProm)}</p></div>
+        </div>
+`
+        : `<div class="text-center py-6"><p class="text-4xl">🎬</p><p class="font-display text-2xl mt-2">Nadie en escena</p>
+           <p class="text-white/50 text-sm mt-1">Elige un participante de la lista de abajo.</p></div>`;
+      $('#btnRetirar')?.addEventListener('click', () => cambiar({ enEscena: null }));
+      pintarVotacion(filas);
+
+      // Interruptores
+      const sw = (id, txt, on, ayuda) => `
+        <button data-sw="${id}" class="w-full flex items-center justify-between gap-3 text-left">
+          <span class="font-medium text-sm">${txt}</span>
+          <span class="w-12 h-7 rounded-full p-1 transition shrink-0 ${on ? 'bg-oro' : 'bg-white/15'}"><span class="block w-5 h-5 rounded-full bg-noche transition ${on ? 'translate-x-5' : ''}"></span></span>
+        </button>`;
+      const pj = Math.round((evento.pesoJurado ?? 0.7) * 100);
+      $('#interruptores').innerHTML = `
+        <h3 class="font-display text-xl">Ajustes en vivo</h3>
+        ${sw('mostrarResultados', 'Ranking en celulares del público', evento.mostrarResultados === true, 'Apagado = sorpresa hasta la premiación')}
+        ${sw('inscripcionesAbiertas', 'Inscripciones abiertas', evento.inscripcionesAbiertas !== false, 'Permite nuevas inscripciones')}
+        ${sw('juradoBloqueado', 'Bloquear jurado', !!evento.juradoBloqueado, 'Congela las calificaciones')}
+        ${sw('edicionAbierta', 'Encargados pueden editar', evento.edicionAbierta !== false, 'Nombres, fotos y pistas tras confirmar')}
+        ${sw('musicaEnPantalla', 'Música en la pantalla gigante', evento.musicaEnPantalla !== false, 'Suena la pista de quien está en escena')}
+        <div><label class="label !mb-1">Peso del jurado: <span class="text-oro2">${pj} %</span> · público ${100 - pj} %</label>
+          <input id="rPeso" type="range" min="50" max="100" step="5" value="${pj}" class="rango" style="--p:${((pj - 50) / 50) * 100}%"></div>
+        <div class="linea-oro opacity-40"></div>
+        <button id="btnFase" class="btn ${evento.fase === 'ganadores' ? 'btn-ghost' : 'btn-oro'} w-full">
+          ${evento.fase === 'ganadores' ? '↩ Volver a modo gala' : '🏆 Revelar ganadores en pantalla'}</button>`;
+      $$('[data-sw]').forEach((b) => (b.onclick = () => {
+        const k = b.dataset.sw;
+        const actual = ['juradoBloqueado', 'mostrarResultados'].includes(k) ? evento[k] === true : evento[k] !== false;
+        cambiar({ [k]: !actual });
+      }));
+      $('#rPeso').onchange = (e) => cambiar({ pesoJurado: Number(e.target.value) / 100 });
+      $('#btnFase').onclick = () => {
+        const revelar = evento.fase !== 'ganadores';
+        if (revelar && !confirm('¿Revelar el podio de ganadores en la pantalla gigante?')) return;
+        cambiar({ fase: revelar ? 'ganadores' : 'gala', ...(revelar ? { mostrarResultados: true } : {}) });
+      };
+
+      // Lista de pasarela
+      const conf = confirmadas();
+      $('#filtroCat').innerHTML = `<option value="todas">Todas las categorías</option>` +
+        CATEGORIAS.map((c) => `<option value="${c.id}" ${filtroCat === c.id ? 'selected' : ''}>${c.icono} ${c.nombre}</option>`).join('');
+      const lista = filas.filter((r) => conf.has(r.carreraId) && (filtroCat === 'todas' || r.categoria === filtroCat))
+        .sort((a, b) => CATEGORIAS.findIndex((c) => c.id === a.categoria) - CATEGORIAS.findIndex((c) => c.id === b.categoria) || a.carrera.localeCompare(b.carrera) || a.slot - b.slot);
+      $('#listaEscena').innerHTML = lista.length ? lista.map((r) => `
+        <div class="flex items-center gap-3 py-3 ${r.id === evento.enEscena ? 'bg-oro/5 -mx-3 px-3 rounded-xl' : ''}">
+          <span class="text-xl">${categoria(r.categoria).icono}</span>
+          <div class="flex-1 min-w-0">
+            <p class="font-medium truncate">${r.tieneFoto ? `<button data-foto="${r.id}" data-v="${r.fotoV || 0}" data-n="${esc(r.nombre)}" title="Ver foto">📷</button> ` : '<span title="Sin foto" class="opacity-40">⚠️</span> '}${esc(r.nombre)} ${r.presentacion ? `<span class="text-white/45 italic text-sm">«${esc(r.presentacion)}»</span>` : ''}</p>
+            <p class="text-xs text-white/45 truncate">${esc(r.carrera)} · 🗳 ${r.votos} votos · ⚖️ ${r.nJurado} jurados · <b class="text-oro2">${fmtNum(r.final, 2)}</b></p>
+          </div>
+          ${r.id === evento.enEscena ? '<span class="badge badge-vivo">En escena</span>'
+            : `<button data-escena="${r.id}" class="btn btn-ghost btn-sm shrink-0">▶ En escena</button>`}
+        </div>`).join('') : `<p class="text-white/45 text-sm py-6 text-center">No hay participantes de carreras confirmadas todavía.</p>`;
+      $$('[data-escena]').forEach((b) => (b.onclick = () => cambiar({ enEscena: b.dataset.escena })));
+      activarVisor($('#listaEscena'));
+    }
+
+    // ---------------- VOTACIÓN DEL PÚBLICO (1 voto por persona y categoría) ----------------
+    const refVotacion = doc(db, 'config', 'votacion');
+
+    // =============================================================
+    //  PASARELA AUTOMÁTICA
+    //  Este panel es el "motor": cuando se acaba el tiempo del participante,
+    //  pasa al siguiente (en una transacción, así dos pestañas abiertas no
+    //  saltan dos veces). Mantén admin.html abierto durante la pasarela.
+    // =============================================================
+    const refPas = doc(db, 'config', 'pasarela');
+    let pas = null, pasRecibido = 0;
+    let pasCat = CATEGORIAS[0].id, pasDur = 90, pasUsarPista = false, pasMax = 240, pasVotar = true;
+    const ordenes = {}; // categoria -> [pid] (orden editable antes de iniciar)
+
+    const candidatosPas = (cat) => {
+      const conf = confirmadas();
+      return participantes.filter((p) => p.categoria === cat && conf.has(p.carreraId));
+    };
+    function ordenDe(cat) {
+      const ids = new Set(candidatosPas(cat).map((p) => p.id));
+      let o = (ordenes[cat] || []).filter((id) => ids.has(id));
+      const faltan = ordenSugerido(candidatosPas(cat)).filter((id) => !o.includes(id));
+      o = [...o, ...faltan];
+      ordenes[cat] = o;
+      return o;
+    }
+    const partDe = (id) => participantes.find((p) => p.id === id);
+    const opcionesPas = () => ({ duracion: pasDur, usarPista: pasUsarPista, maxPista: pasMax });
+
+    // Motor compartido con la pantalla gigante (ver js/pasarela.js)
+    let motor = null;
+    const programarMotor = () => {
+      motor ||= crearMotor({
+        db, obtenerParticipante: partDe,
+        alTerminar: async (d) => {
+          toast(`Pasarela de ${categoria(d.categoria).nombre} terminada.`);
+          if (d.abrirVotacionAlFinal) await abrirVotacion(d.categoria, true);
+        },
+      });
+      motor.programar(pas, pasRecibido);
+    };
+    const avanzar = (desde, delta) => { programarMotor(); return motor.avanzar(desde, delta).catch((e) => toast(mensajeError(e), 'error')); };
+
+    async function iniciarPasarela() {
+      const orden = ordenDe(pasCat);
+      if (!orden.length) return toast('No hay participantes confirmados en esta categoría.', 'error');
+      if (pas?.activa && !confirm('Hay una pasarela en curso. ¿Reemplazarla?')) return;
+      const o = opcionesPas();
+      try {
+        await setDoc(refPas, {
+          activa: true, terminada: false, categoria: pasCat, orden, indice: 0, ...o,
+          restante: duracionPara(partDe(orden[0]), o), pausada: false,
+          abrirVotacionAlFinal: pasVotar, iniciada: serverTimestamp(),
+        });
+        await cambiar({ enEscena: orden[0] });
+        toast(`¡Pasarela de ${categoria(pasCat).nombre} iniciada!`);
+      } catch (e) { toast(mensajeError(e), 'error'); }
+    }
+    const accionPas = (campos) => updateDoc(refPas, campos).catch((e) => toast(mensajeError(e), 'error'));
+
+    function pintarPasarela() {
+      const box = $('#pasarelaAuto');
+      if (!box) return;
+      // ----- En curso -----
+      if (pas?.activa) {
+        const cat = categoria(pas.categoria);
+        const actual = partDe(pas.orden[pas.indice]);
+        const sig = partDe(pas.orden[pas.indice + 1]);
+        box.innerHTML = `
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div><span class="badge badge-vivo pulso">Pasarela automática</span>
+              <h2 class="font-display text-2xl mt-2">${cat.icono} ${esc(cat.nombre)}</h2></div>
+            <p class="text-white/50 text-sm tabular-nums">${pas.indice + 1} de ${pas.orden.length}</p>
+          </div>
+          <div class="grid sm:grid-cols-[1fr_auto] gap-4 items-center mt-4">
+            <div class="min-w-0">
+              <p class="text-xs text-white/50">En escena</p>
+              <p class="font-display text-3xl truncate">${esc(actual?.nombre || '—')}</p>
+              <p class="text-sm text-white/55 truncate">${esc(actual?.carrera || '')}${actual?.tienePista ? ' · 🎵 ' + esc(actual.pistaNombre || 'pista') : ' · sin pista'}</p>
+              <p class="text-xs text-white/45 mt-2 truncate">Siguiente: ${sig ? `<b class="text-white/80">${esc(sig.nombre)}</b> · ${esc(sig.carrera)}` : 'fin de la categoría'}</p>
+            </div>
+            <div class="text-center">
+              <p id="pasReloj" class="font-display text-6xl tabular-nums ${pas.pausada ? 'text-amber-300' : 'text-oro'}">${fmtReloj(restanteDe(pas, pasRecibido))}</p>
+              <p class="text-[10px] uppercase tracking-widest text-white/45">${pas.pausada ? 'En pausa' : 'restante'}</p>
+            </div>
+          </div>
+          <div class="barra mt-3 !h-2"><span id="pasBarra" style="width:0%"></span></div>
+          <div class="grid grid-cols-3 sm:grid-cols-6 gap-2 mt-4">
+            <button data-pa="ant" class="btn btn-ghost btn-sm" ${pas.indice === 0 ? 'disabled' : ''}>⏮ Anterior</button>
+            ${pas.pausada ? '<button data-pa="seguir" class="btn btn-oro btn-sm">▶ Reanudar</button>' : '<button data-pa="pausa" class="btn btn-ghost btn-sm">⏸ Pausar</button>'}
+            <button data-pa="sig" class="btn btn-ghost btn-sm">⏭ Siguiente</button>
+            <button data-pa="mas" class="btn btn-ghost btn-sm">+30 s</button>
+            <button data-pa="reini" class="btn btn-ghost btn-sm">↺ Reiniciar tiempo</button>
+            <button data-pa="fin" class="btn btn-peligro btn-sm">⏹ Detener</button>
+          </div>
+          <details class="mt-4"><summary class="text-xs text-white/50 cursor-pointer">Ver orden completo</summary>
+            <ol class="mt-2 text-sm space-y-1">${pas.orden.map((id, i) => {
+              const q = partDe(id);
+              return `<li class="${i < pas.indice ? 'text-white/35 line-through' : i === pas.indice ? 'text-oro2 font-semibold' : 'text-white/75'}">${i + 1}. ${esc(q?.nombre || id)} <span class="text-white/40">· ${esc(q?.carrera || '')}</span></li>`;
+            }).join('')}</ol></details>
+`;
+        $$('[data-pa]').forEach((b) => (b.onclick = () => {
+          const r = restanteDe(pas, pasRecibido);
+          ({
+            ant: () => avanzar(pas.indice, -1),
+            sig: () => avanzar(pas.indice, 1),
+            pausa: () => accionPas({ pausada: true, restante: r }),
+            seguir: () => accionPas({ pausada: false, restante: pas.restante }),
+            mas: () => accionPas({ restante: r + 30 }),
+            reini: () => accionPas({ restante: duracionPara(partDe(pas.orden[pas.indice]), pas) }),
+            fin: () => { if (confirm('¿Detener la pasarela automática?')) { accionPas({ activa: false }); cambiar({ enEscena: null }); } },
+          })[b.dataset.pa]();
+        }));
+        return;
+      }
+
+      // ----- Preparar -----
+      const orden = ordenDe(pasCat);
+      const totalSeg = orden.reduce((t, id) => t + duracionPara(partDe(id), opcionesPas()), 0);
+      box.innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div><h2 class="font-display text-2xl">Pasarela automática</h2>
+</div>
+          ${pas?.terminada ? `<span class="badge badge-confirmado">✓ ${esc(categoria(pas.categoria).nombre)} terminada</span>` : ''}
+        </div>
+        <div class="grid grid-cols-3 gap-2 mt-4">
+          ${CATEGORIAS.map((c) => `<button data-pcat="${c.id}" class="rounded-xl border py-2.5 text-sm transition ${pasCat === c.id ? 'border-oro bg-oro/15 text-oro2 font-semibold' : 'border-white/15 text-white/70'}">${c.icono} ${c.nombre}
+            <span class="block text-[10px] text-white/45">${candidatosPas(c.id).length} participantes</span></button>`).join('')}
+        </div>
+        <div class="grid md:grid-cols-2 gap-5 mt-5">
+          <div class="space-y-4">
+            <div><label class="label !mb-1">Tiempo por participante: <span class="text-oro2">${fmtReloj(pasDur)}</span></label>
+              <input id="pasDur" type="range" min="30" max="300" step="15" value="${pasDur}" class="rango" style="--p:${((pasDur - 30) / 270) * 100}%" ${pasUsarPista ? 'disabled' : ''}></div>
+            <label class="flex gap-3 items-start text-sm"><input id="pasUsar" type="checkbox" class="check" ${pasUsarPista ? 'checked' : ''}>
+              <span>Que cada uno dure lo que dura su pista</span></label>
+            ${pasUsarPista ? `<div><label class="label !mb-1">Máximo por pista: <span class="text-oro2">${fmtReloj(pasMax)}</span></label>
+              <input id="pasMax" type="range" min="60" max="360" step="15" value="${pasMax}" class="rango" style="--p:${((pasMax - 60) / 300) * 100}%"></div>` : ''}
+            <label class="flex gap-3 items-start text-sm"><input id="pasVotar" type="checkbox" class="check" ${pasVotar ? 'checked' : ''}>
+              <span>Al terminar, <b>abrir la votación del público</b> de esta categoría</span></label>
+            <p class="text-sm text-white/60">Duración total estimada: <b class="text-oro2">${fmtReloj(totalSeg)}</b></p>
+            <button id="pasIniciar" class="btn btn-oro w-full text-lg" ${orden.length ? '' : 'disabled'}>▶ Iniciar pasarela de ${esc(categoria(pasCat).nombre)}</button>
+          </div>
+          <div>
+            <div class="flex items-center justify-between mb-2">
+              <p class="label !mb-0">Orden de salida</p>
+              <div class="flex gap-2"><button id="pasSortear" class="btn btn-ghost btn-sm !py-1">🔀 Sortear</button>
+                <button id="pasRestaurar" class="btn btn-ghost btn-sm !py-1">↺ Por carrera</button></div>
+            </div>
+            <ol class="space-y-1.5 max-h-72 overflow-y-auto scroll-fino pr-1">
+              ${orden.map((id, i) => { const q = partDe(id); return `<li class="flex items-center gap-2 rounded-lg bg-black/25 px-3 py-2 text-sm">
+                <span class="w-6 text-white/40 tabular-nums">${i + 1}</span>
+                <span class="flex-1 min-w-0 truncate">${esc(q.nombre)} <span class="text-white/40">· ${esc(q.carrera)}</span></span>
+                <span class="text-[11px] ${q.tienePista ? 'text-white/50' : 'text-amber-300/80'}">${q.tienePista ? '🎵' : 'sin pista'}</span>
+                <button data-mv="${i}" data-d="-1" class="px-1.5 text-white/60 hover:text-oro2" ${i === 0 ? 'disabled' : ''} title="Subir">▲</button>
+                <button data-mv="${i}" data-d="1" class="px-1.5 text-white/60 hover:text-oro2" ${i === orden.length - 1 ? 'disabled' : ''} title="Bajar">▼</button></li>`; }).join('')
+                || '<li class="text-white/45 text-sm">Sin participantes de carreras confirmadas.</li>'}
+            </ol>
+          </div>
+        </div>`;
+      $$('[data-pcat]').forEach((b) => (b.onclick = () => { pasCat = b.dataset.pcat; pintarPasarela(); }));
+      // 'change' (al soltar) para no redibujar el control mientras se arrastra
+      $('#pasDur')?.addEventListener('change', (e) => { pasDur = Number(e.target.value); pintarPasarela(); });
+      $('#pasMax')?.addEventListener('change', (e) => { pasMax = Number(e.target.value); pintarPasarela(); });
+      $('#pasUsar').onchange = (e) => { pasUsarPista = e.target.checked; pintarPasarela(); };
+      $('#pasVotar').onchange = (e) => { pasVotar = e.target.checked; };
+      $('#pasIniciar').onclick = iniciarPasarela;
+      $('#pasSortear').onclick = () => { const o = ordenDe(pasCat); for (let i = o.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [o[i], o[j]] = [o[j], o[i]]; } pintarPasarela(); };
+      $('#pasRestaurar').onclick = () => { ordenes[pasCat] = ordenSugerido(candidatosPas(pasCat)); pintarPasarela(); };
+      $$('[data-mv]').forEach((b) => (b.onclick = () => {
+        const o = ordenDe(pasCat), i = Number(b.dataset.mv), j = i + Number(b.dataset.d);
+        [o[i], o[j]] = [o[j], o[i]]; pintarPasarela();
+      }));
+    }
+
+    // Reloj en vivo del panel (solo actualiza el número y la barra)
+    setInterval(() => {
+      if (!pas?.activa || !$('#pasReloj')) return;
+      const r = restanteDe(pas, pasRecibido);
+      const total = duracionPara(partDe(pas.orden[pas.indice]), pas) || 1;
+      $('#pasReloj').textContent = fmtReloj(r);
+      $('#pasBarra').style.width = `${Math.min(100, (1 - r / total) * 100)}%`;
+    }, 250);
+
+    function pintarVotacion(filas) {
+      const conf = confirmadas();
+      const abierta = votacion.categoria;
+      $('#votacionPublico').innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div><h2 class="font-display text-2xl">Votación del público</h2>
+            <a href="prueba-carga.html" class="text-xs underline text-white/50 hover:text-oro2">🧪 Prueba de carga</a></div>
+          ${abierta ? `<span class="badge badge-vivo pulso">Abierta: ${categoria(abierta).nombre}</span>` : '<span class="badge badge-pendiente">Cerrada</span>'}
+        </div>
+        <div class="grid md:grid-cols-3 gap-4 mt-5">
+          ${CATEGORIAS.map((c) => {
+            const cand = filas.filter((r) => r.categoria === c.id && conf.has(r.carreraId)).sort((a, b) => b.votos - a.votos);
+            const total = votos.filter((v) => v.categoria === c.id).length;
+            const max = Math.max(1, ...cand.map((r) => r.votos));
+            const esta = abierta === c.id;
+            return `<div class="rounded-2xl border ${esta ? 'border-neonr/60 bg-neonr/5' : 'border-white/10 bg-black/20'} p-4">
+              <div class="flex items-center justify-between"><p class="font-semibold text-oro2">${c.icono} ${c.nombre}</p>
+                <span class="font-display text-2xl tabular-nums">${total}<span class="text-xs text-white/45 font-sans"> votos</span></span></div>
+              <div class="mt-3 space-y-1.5 max-h-48 overflow-y-auto scroll-fino pr-1">
+                ${cand.map((r) => `<div class="text-xs"><div class="flex justify-between gap-2"><span class="truncate">${esc(r.nombre)}</span><b class="tabular-nums">${r.votos}</b></div>
+                  <div class="barra !h-1 mt-0.5"><span style="width:${(r.votos / max) * 100}%"></span></div></div>`).join('') || '<p class="text-xs text-white/40">Sin participantes confirmados</p>'}
+              </div>
+              ${esta ? `<button data-cerrar="${c.id}" class="btn btn-peligro btn-sm w-full mt-4">■ Cerrar votación</button>`
+                : `<button data-abrir="${c.id}" class="btn btn-oro btn-sm w-full mt-4" ${!cand.length || abriendo ? 'disabled' : ''}>${abriendo === c.id ? 'Preparando…' : '🗳 Abrir votación'}</button>`}
+              ${total ? `<button data-reiniciar="${c.id}" class="block mx-auto mt-2 text-[11px] text-white/40 hover:text-[#ff8da1] underline">Borrar votos de prueba</button>` : ''}
+            </div>`;
+          }).join('')}
+        </div>`;
+      $$('[data-abrir]').forEach((b) => (b.onclick = () => abrirVotacion(b.dataset.abrir)));
+      $$('[data-cerrar]').forEach((b) => (b.onclick = () => {
+        if (!confirm('¿Cerrar la votación? El público ya no podrá votar en esta categoría.')) return;
+        setDoc(refVotacion, { categoria: null, candidatos: [], cerrada: serverTimestamp() }).catch((e) => toast(mensajeError(e), 'error'));
+      }));
+      $$('[data-reiniciar]').forEach((b) => (b.onclick = async () => {
+        const cat = b.dataset.reiniciar;
+        if (!confirm(`¿BORRAR todos los votos del público de ${categoria(cat).nombre}? Úsalo solo para pruebas.`)) return;
+        const docs = (await getDocs(query(collection(db, 'votosCategoria'), where('categoria', '==', cat)))).docs;
+        for (let i = 0; i < docs.length; i += 450) { // los lotes admiten máx. 500 operaciones
+          const lote = writeBatch(db); docs.slice(i, i + 450).forEach((d) => lote.delete(d.ref)); await lote.commit();
+        }
+        toast(`${docs.length} votos borrados.`);
+      }));
+    }
+
+    /**
+     * Abre la votación de una categoría: publica en config/votacion la lista de
+     * candidatos CON miniaturas (160 px). Así cada celular descarga todo en UNA lectura.
+     */
+    async function abrirVotacion(cat, sinPreguntar = false) {
+      if (!sinPreguntar && votacion.categoria && votacion.categoria !== cat && !confirm(`Se cerrará la votación de ${categoria(votacion.categoria).nombre}. ¿Continuar?`)) return;
+      abriendo = cat; pintarControl();
+      try {
+        const n = await abrirVotacionCategoria(db, cat, participantes, confirmadas());
+        toast(`Votación abierta: ${categoria(cat).nombre} (${n} candidatos)`);
+      } catch (e) { toast(mensajeError(e), 'error'); }
+      abriendo = null; pintarControl();
+    }
+
+    // ---------------- Pistas de música ----------------
+    const nombreArchivo = (p, ficha) => {
+      const ext = (ficha.nombre.match(/\.[a-z0-9]{2,4}$/i) || ['.mp3'])[0];
+      return `${p.carrera} - ${p.nombre}${ext}`.replace(/[\\/:*?"<>|]/g, '');
+    };
+    function activarPistas(cont) {
+      cont.querySelectorAll('[data-pista]').forEach((b) => (b.onclick = async () => {
+        const p = participantes.find((x) => x.id === b.dataset.pista);
+        $('#mpTitulo').textContent = p?.nombre || '';
+        $('#mpArchivo').textContent = 'Descargando…';
+        $('#mpAudio').removeAttribute('src');
+        $('#modalPista').classList.remove('hidden');
+        try {
+          const r = await descargarPista(b.dataset.pista, (x) => ($('#mpArchivo').textContent = `Descargando… ${Math.round(x * 100)} %`));
+          $('#mpArchivo').textContent = r.nombre;
+          $('#mpAudio').src = r.url;
+          $('#mpBajar').href = r.url; $('#mpBajar').download = nombreArchivo(p, r);
+        } catch (e) { $('#mpArchivo').textContent = e.message || mensajeError(e); }
+      }));
+    }
+    $('#mpCerrar').onclick = () => { $('#mpAudio').pause(); $('#modalPista').classList.add('hidden'); };
+
+    // Reproductor del participante en escena: solo cambia cuando cambia quién está en escena
+    let repPid = null;
+    function actualizarReproductor() {
+      const p = participantes.find((x) => x.id === evento.enEscena);
+      const box = $('#reproductorEscena');
+      if (!p?.tienePista) { box.classList.add('hidden'); if (repPid) { $('#repAudio').pause(); repPid = null; } return; }
+      box.classList.remove('hidden');
+      if (repPid === p.id) return;
+      repPid = p.id;
+      $('#repAudio').pause(); $('#repAudio').removeAttribute('src'); $('#repAudio').classList.add('hidden');
+      $('#repNombre').textContent = `${p.nombre} · ${p.pistaNombre || ''}`;
+      $('#repCargar').classList.remove('hidden'); $('#repCargar').disabled = false; $('#repCargar').textContent = '▶ Cargar pista';
+    }
+    $('#repCargar').onclick = async () => {
+      const pid = repPid; if (!pid) return;
+      $('#repCargar').disabled = true;
+      try {
+        const r = await descargarPista(pid, (x) => ($('#repCargar').textContent = `${Math.round(x * 100)} %`));
+        if (repPid !== pid) return;
+        $('#repAudio').src = r.url; $('#repAudio').classList.remove('hidden'); $('#repCargar').classList.add('hidden');
+        $('#repAudio').play().catch(() => {});
+      } catch (e) { toast(e.message || mensajeError(e), 'error'); $('#repCargar').disabled = false; $('#repCargar').textContent = '▶ Cargar pista'; }
+    };
+
+    // ZIP con todas las pistas, ordenadas por categoría y carrera
+    $('#zipPistas').onclick = async () => {
+      const conf = confirmadas();
+      const lista = participantes.filter((p) => p.tienePista && conf.has(p.carreraId))
+        .sort((a, b) => CATEGORIAS.findIndex((c) => c.id === a.categoria) - CATEGORIAS.findIndex((c) => c.id === b.categoria) || a.carrera.localeCompare(b.carrera) || a.slot - b.slot);
+      if (!lista.length) return toast('No hay pistas subidas de carreras confirmadas.', 'info');
+      const btn = $('#zipPistas'); btn.disabled = true;
+      try {
+        const { default: JSZip } = await import('https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm');
+        const zip = new JSZip();
+        for (let i = 0; i < lista.length; i++) {
+          const p = lista[i];
+          $('#zipEstado').textContent = `Descargando ${i + 1} de ${lista.length}: ${p.nombre}…`;
+          const r = await descargarPista(p.id);
+          const ci = CATEGORIAS.findIndex((c) => c.id === p.categoria) + 1;
+          zip.file(`${ci} - ${categoria(p.categoria).nombre}/${String(i + 1).padStart(2, '0')} - ${nombreArchivo(p, r)}`, r.blob);
+        }
+        $('#zipEstado').textContent = 'Armando el ZIP…';
+        const blob = await zip.generateAsync({ type: 'blob' });
+        const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'pistas-sfw2026.zip'; a.click();
+        $('#zipEstado').textContent = `✓ ${lista.length} pistas descargadas.`;
+      } catch (e) { $('#zipEstado').textContent = ''; toast(e.message || mensajeError(e), 'error'); }
+      btn.disabled = false;
+    };
+
+    // ---------------- Visor de fotos ----------------
+    function activarVisor(cont) {
+      cont.querySelectorAll('[data-foto]').forEach((b) => (b.onclick = async (e) => {
+        e.preventDefault();
+        $('#visorImg').src = ''; $('#visorTxt').textContent = 'Cargando…';
+        $('#visor').classList.remove('hidden');
+        const src = await fotoDe(b.dataset.foto, Number(b.dataset.v));
+        $('#visorImg').src = src || ''; $('#visorTxt').textContent = src ? b.dataset.n : 'Sin foto';
+      }));
+    }
+    $('#visor').onclick = (e) => { if (e.target.id === 'visor') $('#visor').classList.add('hidden'); };
+    $('#filtroCat').onchange = (e) => { filtroCat = e.target.value; pintarControl(); };
+
+    // ---------------- INSCRIPCIONES ----------------
+    function pintarInscripciones() {
+      const est = ['pendiente', 'confirmado', 'rechazado', 'todas'];
+      $('#filtrosInsc').innerHTML = est.map((e) => {
+        const n = e === 'todas' ? inscripciones.length : inscripciones.filter((i) => i.estado === e).length;
+        return `<button data-f="${e}" class="chip capitalize ${filtroInsc === e ? '!border-oro !text-oro2 !bg-oro/10' : ''}">${e} <span class="opacity-60 ml-1">${n}</span></button>`;
+      }).join('');
+      $$('#filtrosInsc button').forEach((b) => (b.onclick = () => { filtroInsc = b.dataset.f; pintarInscripciones(); }));
+
+      const lista = inscripciones.filter((i) => filtroInsc === 'todas' || i.estado === filtroInsc)
+        .sort((a, b) => (b.fechaRegistro?.seconds || 0) - (a.fechaRegistro?.seconds || 0));
+      $('#listaInsc').innerHTML = lista.length ? lista.map((i) => {
+        const ps = participantes.filter((p) => p.carreraId === i.id);
+        return `<article class="card p-5">
+          <div class="flex items-start justify-between gap-3">
+            <div class="min-w-0"><h3 class="font-display text-xl truncate">${esc(i.carrera)}</h3>
+              <p class="text-sm text-white/55 truncate">${esc(i.agrupacion)}</p></div>
+            <span class="badge badge-${i.estado} shrink-0">${esc(i.estado)}</span>
+          </div>
+          <div class="text-xs text-white/55 mt-3 space-y-0.5">
+            <p><b class="text-oro2">${esc(i.codigo)}</b> · ${fmtFecha(i.fechaRegistro)}</p>
+            <p>Delegado: ${esc(i.delegado)} · ${esc(i.email)} ${i.celular ? `· 📱 ${esc(i.celular)}` : ''}</p>
+            ${i.driveUrl ? `<p><a href="${esc(i.driveUrl)}" target="_blank" rel="noopener" class="text-oro2 underline">📁 Material de la carrera</a></p>` : ''}
+            ${i.motivo ? `<p class="text-[#ff9db0]">Motivo: ${esc(i.motivo)}</p>` : ''}
+            ${i.editadoTrasConfirmar ? `<p class="text-amber-300 font-semibold">✎ El encargado hizo cambios después de confirmar
+              <button data-visto="${i.id}" class="ml-2 underline font-normal text-white/60">✓ Visto</button></p>` : ''}
+          </div>
+          <div class="grid grid-cols-3 gap-2 mt-4">
+            ${CATEGORIAS.map((c) => `<div class="min-w-0 rounded-lg bg-black/25 p-2"><p class="text-[11px] text-oro2">${c.icono} ${c.nombre}</p>
+              ${ps.filter((p) => p.categoria === c.id).map((p) => `<p class="text-xs truncate">${p.tieneFoto ? `<button data-foto="${p.id}" data-v="${p.fotoV || 0}" data-n="${esc(p.nombre)}">📷</button> ` : '⚠️ '}${p.tienePista ? `<button data-pista="${p.id}" data-n="${esc(p.nombre)}" title="Escuchar pista">🎵</button> ` : ''}${esc(p.nombre)}</p>`).join('') || '<p class="text-xs text-white/30">—</p>'}
+            </div>`).join('')}
+          </div>
+          <div class="flex flex-wrap gap-2 mt-4">
+            ${i.estado !== 'confirmado' ? `<button data-acc="confirmar" data-id="${i.id}" class="btn btn-oro btn-sm">✓ Confirmar</button>` : ''}
+            ${i.estado !== 'rechazado' ? `<button data-acc="rechazar" data-id="${i.id}" class="btn btn-ghost btn-sm">✕ Observar</button>` : ''}
+            ${i.estado !== 'pendiente' ? `<button data-acc="pendiente" data-id="${i.id}" class="btn btn-ghost btn-sm">↺ Pendiente</button>` : ''}
+            <a href="panel.html?carrera=${encodeURIComponent(i.id)}" class="btn btn-ghost btn-sm">✎ Editar</a>
+            <button data-acc="eliminar" data-id="${i.id}" class="btn btn-peligro btn-sm ml-auto">🗑 Eliminar</button>
+          </div>
+        </article>`;
+      }).join('') : `<p class="md:col-span-2 text-center text-white/45 py-10">No hay inscripciones en este estado.</p>`;
+
+      activarVisor($('#listaInsc'));
+      activarPistas($('#listaInsc'));
+      $$('[data-visto]').forEach((b) => (b.onclick = () =>
+        updateDoc(doc(db, 'inscripciones', b.dataset.visto), { editadoTrasConfirmar: false }).catch((e) => toast(mensajeError(e), 'error'))));
+      $$('[data-acc]').forEach((b) => (b.onclick = async () => {
+        const id = b.dataset.id, acc = b.dataset.acc;
+        const ref = doc(db, 'inscripciones', id);
+        try {
+          if (acc === 'confirmar') await updateDoc(ref, { estado: 'confirmado', motivo: '', revisado: serverTimestamp() });
+          if (acc === 'pendiente') await updateDoc(ref, { estado: 'pendiente', motivo: '' });
+          if (acc === 'rechazar') {
+            const motivo = prompt('Motivo de la observación:', '');
+            if (motivo === null) return;
+            await updateDoc(ref, { estado: 'rechazado', motivo, revisado: serverTimestamp() });
+          }
+          if (acc === 'eliminar') {
+            if (!confirm('¿Eliminar la inscripción y sus participantes? La carrera quedará libre para inscribirse de nuevo.')) return;
+            const lote = writeBatch(db);
+            lote.delete(ref);
+            participantes.filter((p) => p.carreraId === id).forEach((p) => {
+              lote.delete(doc(db, 'participantes', p.id));
+              lote.delete(doc(db, 'fotos', p.id));
+            });
+            await lote.commit();
+            for (const p of participantes.filter((x) => x.carreraId === id && x.tienePista)) await borrarPista(p.id).catch(() => {});
+          }
+          toast('Inscripción actualizada.');
+        } catch (e) { toast(mensajeError(e), 'error'); }
+      }));
+    }
+
+    // ---------------- USUARIOS ----------------
+    const ROLES = {
+      encargado: ['🎓', 'Encargado', 'Encargado de carrera'],
+      jurado: ['⚖️', 'Jurado', 'Jurado calificador'],
+      admin: ['👑', 'Admin', 'Administrador'],
+      inactivo: ['⛔', 'Inactivo', 'Cuenta desactivada'],
+    };
+    let rolNuevo = 'encargado', filtroRol = 'todos';
+    const listaCarreras = () => [...(evento.carreras?.length ? evento.carreras : CARRERAS_DEFAULT)].sort((a, b) => a.localeCompare(b));
+
+    function pintarFormCuenta() {
+      $('#rolesNuevo').innerHTML = ['encargado', 'jurado', 'admin'].map((r) => `
+        <button type="button" data-rol="${r}" class="rounded-xl border py-3 text-sm transition ${rolNuevo === r ? 'border-oro bg-oro/15 text-oro2 font-semibold' : 'border-white/15 text-white/70 hover:border-oro/50'}">
+          <span class="block text-xl">${ROLES[r][0]}</span>${ROLES[r][1]}</button>`).join('');
+      $$('#rolesNuevo button').forEach((b) => (b.onclick = () => { rolNuevo = b.dataset.rol; pintarFormCuenta(); }));
+      $('#boxCarrera').classList.toggle('hidden', rolNuevo !== 'encargado');
+      const sel = $('#cuCarrera'), actual = sel.value;
+      const asignadas = new Set(usuarios.filter((u) => u.rol === 'encargado' && u.carrera).map((u) => u.carrera));
+      sel.innerHTML = `<option value="">Sin asignar</option>` +
+        listaCarreras().map((c) => `<option ${c === actual ? 'selected' : ''} value="${esc(c)}">${esc(c)}${asignadas.has(c) ? ' (ya tiene encargado)' : ''}</option>`).join('');
+    }
+    $('#cuPass').value = claveTemporal();
+    $('#btnGenPass').onclick = () => ($('#cuPass').value = claveTemporal());
+
+    $('#fCuenta').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const nombre = $('#cuNombre').value.trim(), email = $('#cuEmail').value.trim().toLowerCase();
+      const pass = $('#cuPass').value.trim(), carrera = rolNuevo === 'encargado' ? $('#cuCarrera').value : '';
+      if (nombre.length < 3) return toast('Escribe el nombre completo.', 'error');
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return toast('El correo no es válido.', 'error');
+      if (pass.length < 6) return toast('La contraseña debe tener al menos 6 caracteres.', 'error');
+      if (rolNuevo === 'admin' && !confirm(`¿Dar acceso TOTAL de administrador a ${nombre}?`)) return;
+      const btn = $('#btnCrearCuenta'); btn.disabled = true; btn.textContent = 'Creando…';
+      try {
+        const uid = await crearCuentaAuth(email, pass, nombre);
+        await setDoc(doc(db, 'usuarios', uid), {
+          nombre, email, rol: rolNuevo, ...(carrera ? { carrera } : {}), creado: serverTimestamp(), creadoPor: user.uid,
+        });
+        mostrarCredenciales({ nombre, email, pass, rol: rolNuevo, carrera });
+        toast(`Cuenta creada: ${nombre}`);
+        $('#cuNombre').value = ''; $('#cuEmail').value = ''; $('#cuPass').value = claveTemporal();
+      } catch (err) { toast(mensajeError(err), 'error', 5000); }
+      finally { btn.disabled = false; btn.textContent = 'Crear cuenta'; }
+    });
+
+    function mostrarCredenciales({ nombre, email, pass, rol, carrera }) {
+      const url = new URL('login.html', location.href).href;
+      const txt = `✨ Salesian Fashion Week 2026\nHola ${nombre}, esta es tu cuenta de ${ROLES[rol][2]}${carrera ? ` (${carrera})` : ''}.\n\nIngresa en: ${url}\nCorreo: ${email}\nContraseña: ${pass}\n\nPuedes cambiar tu contraseña con "¿Olvidaste tu contraseña?".`;
+      const box = $('#credenciales');
+      box.innerHTML = `
+        <div class="rounded-xl border border-oro/50 bg-oro/5 p-4">
+          <p class="text-oro2 font-semibold text-sm mb-2">✓ Credenciales para compartir</p>
+          <pre class="whitespace-pre-wrap text-xs text-white/80 font-mono">${esc(txt)}</pre>
+          <div class="grid grid-cols-2 gap-2 mt-3">
+            <button type="button" id="btnCopiarCred" class="btn btn-ghost btn-sm">📋 Copiar</button>
+            <a target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(txt)}" class="btn btn-oro btn-sm">WhatsApp</a>
+          </div>
+          <p class="text-[11px] text-white/45 mt-2">Por seguridad, la contraseña solo se muestra ahora.</p>
+        </div>`;
+      box.classList.remove('hidden');
+      $('#btnCopiarCred').onclick = async () => { await navigator.clipboard.writeText(txt); toast('Copiado.'); };
+    }
+
+    function pintarUsuarios() {
+      pintarFormCuenta();
+
+      const filtros = ['todos', 'encargado', 'jurado', 'admin', 'inactivo'];
+      $('#filtrosRol').innerHTML = filtros.map((f) => {
+        const n = f === 'todos' ? usuarios.length : usuarios.filter((u) => u.rol === f).length;
+        return `<button data-fr="${f}" class="chip !py-1.5 !text-xs capitalize ${filtroRol === f ? '!border-oro !text-oro2 !bg-oro/10' : ''}">${f === 'todos' ? 'Todos' : ROLES[f][1]} <span class="opacity-60 ml-1">${n}</span></button>`;
+      }).join('');
+      $$('#filtrosRol button').forEach((b) => (b.onclick = () => { filtroRol = b.dataset.fr; pintarUsuarios(); }));
+
+      const lista = usuarios.filter((u) => filtroRol === 'todos' || u.rol === filtroRol)
+        .sort((a, b) => (a.rol || '').localeCompare(b.rol || '') || (a.nombre || '').localeCompare(b.nombre || ''));
+      $('#listaUsuarios').innerHTML = lista.map((u) => {
+        const yo = u.id === user.uid;
+        return `<div class="flex flex-wrap items-center gap-3 py-3 ${u.rol === 'inactivo' ? 'opacity-50' : ''}">
+          <span class="text-xl w-7 text-center">${ROLES[u.rol]?.[0] || '❔'}</span>
+          <div class="flex-1 min-w-[11rem]"><p class="font-medium">${esc(u.nombre)} ${yo ? '<span class="badge badge-confirmado !text-[9px] !py-0.5 !px-2 ml-1">Tú</span>' : ''}</p>
+            <p class="text-xs text-white/45 break-all">${esc(u.email)}</p></div>
+          ${u.rol === 'encargado' ? `<select data-carrera="${u.id}" class="input !w-auto !py-1.5 !text-sm max-w-[11rem]">
+              <option value="">Sin carrera</option>${listaCarreras().map((c) => `<option ${u.carrera === c ? 'selected' : ''} value="${esc(c)}">${esc(c)}</option>`).join('')}
+            </select>` : ''}
+          <select data-uid="${u.id}" class="input !w-auto !py-1.5 !text-sm" ${yo ? 'disabled title="No puedes cambiar tu propio rol"' : ''}>
+            ${Object.keys(ROLES).map((r) => `<option value="${r}" ${u.rol === r ? 'selected' : ''}>${ROLES[r][1]}</option>`).join('')}
+          </select>
+          <button data-reset="${esc(u.email)}" class="btn btn-ghost btn-sm !px-3" title="Enviar correo para cambiar contraseña">📧</button>
+        </div>`;
+      }).join('') || '<p class="text-white/45 text-sm py-4">Sin cuentas en este filtro.</p>';
+
+      $$('[data-uid]').forEach((s) => (s.onchange = async () => {
+        if (s.value === 'admin' && !confirm('¿Dar acceso total de administrador?')) return pintarUsuarios();
+        try { await updateDoc(doc(db, 'usuarios', s.dataset.uid), { rol: s.value }); toast('Rol actualizado.'); }
+        catch (e) { toast(mensajeError(e), 'error'); }
+      }));
+      $$('[data-carrera]').forEach((s) => (s.onchange = async () => {
+        try { await updateDoc(doc(db, 'usuarios', s.dataset.carrera), { carrera: s.value }); toast('Carrera asignada.'); }
+        catch (e) { toast(mensajeError(e), 'error'); }
+      }));
+      $$('[data-reset]').forEach((b) => (b.onclick = async () => {
+        if (!confirm(`¿Enviar a ${b.dataset.reset} un correo para crear una nueva contraseña?`)) return;
+        try { await sendPasswordResetEmail(auth, b.dataset.reset); toast('Correo enviado.'); }
+        catch (e) { toast(mensajeError(e), 'error'); }
+      }));
+    }
+
+    // ---------------- CARRERAS ----------------
+    let carrerasCargadas = false;
+    $('#btnCarreras').onclick = async () => {
+      const lista = [...new Set($('#txtCarreras').value.split('\n').map((l) => l.trim()).filter(Boolean))];
+      if (!lista.length) return toast('La lista no puede estar vacía.', 'error');
+      await cambiar({ carreras: lista }); toast(`Lista guardada (${lista.length} carreras).`);
+    };
+
+    // ---------------- EXPORTAR CSV ----------------
+    const csv = (nombre, filas) => {
+      const txt = filas.map((f) => f.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob(['﻿' + txt], { type: 'text/csv;charset=utf-8' }));
+      a.download = nombre; a.click();
+    };
+    $('#csvInsc').onclick = () => csv('inscripciones-sfw2026.csv', [
+      ['Código', 'Carrera', 'Agrupación', 'Delegado', 'Correo', 'Celular', 'Estado', 'Fecha', 'Categoría', 'Participante', 'Presentación', 'Drive'],
+      ...inscripciones.flatMap((i) => {
+        const ps = participantes.filter((p) => p.carreraId === i.id);
+        const base = [i.codigo, i.carrera, i.agrupacion, i.delegado, i.email, i.celular, i.estado, fmtFecha(i.fechaRegistro)];
+        return ps.length ? ps.map((p) => [...base, categoria(p.categoria).nombre, p.nombre, p.presentacion, p.driveUrl]) : [base];
+      }),
+    ]);
+    $('#csvRes').onclick = () => csv('resultados-sfw2026.csv', [
+      ['Categoría', 'Puesto', 'Participante', 'Carrera', 'Prom. jurado', 'N° jurados', 'Puntaje público (0-10)', 'Votos del público', 'Nota final'],
+      ...CATEGORIAS.flatMap((c) => ranking().filter((r) => r.categoria === c.id)
+        .map((r, k) => [c.nombre, k + 1, r.nombre, r.carrera, fmtNum(r.juradoProm, 2), r.nJurado, fmtNum(r.publicoProm, 2), r.votos, fmtNum(r.final, 3)])),
+    ]);
+
+    // ---------------- Resumen público del ranking ----------------
+    // Los celulares del público leen SOLO este documento (config/ranking) al pedir el ranking,
+    // en vez de escuchar todos los participantes. Se publica desde aquí, máx. cada 8 s.
+    // ⚠️ Mantén admin.html abierto durante la gala para que el ranking del público se actualice.
+    let tResumen = null, firmaResumen = '';
+    function programarResumen() { if (!tResumen) tResumen = setTimeout(publicarResumen, 8000); }
+    async function publicarResumen() {
+      tResumen = null;
+      const visible = evento.mostrarResultados === true;
+      const todos = ranking();
+      const porCategoria = visible ? Object.fromEntries(CATEGORIAS.map((c) => [c.id,
+        todos.filter((r) => r.categoria === c.id && r.final > 0).slice(0, 10).map((r) => ({
+          id: r.id, nombre: r.nombre, carrera: r.carrera, final: +r.final.toFixed(3),
+          juradoProm: +r.juradoProm.toFixed(2), nJurado: r.nJurado, publicoProm: +r.publicoProm.toFixed(2), votos: r.votos,
+        }))])) : {};
+      const firma = JSON.stringify(porCategoria);
+      if (firma === firmaResumen) return;
+      firmaResumen = firma;
+      await setDoc(doc(db, 'config', 'ranking'), { porCategoria, visible, actualizado: serverTimestamp() })
+        .catch((e) => console.error('resumen', e));
+    }
+
+    // ---------------- Tiempo real ----------------
+    const repintar = () => { pintarTabs(); pintarControl(); pintarInscripciones(); programarResumen(); };
+    escucharEvento((ev) => {
+      evento = ev;
+      if (!carrerasCargadas) { $('#txtCarreras').value = (ev.carreras || CARRERAS_DEFAULT).join('\n'); carrerasCargadas = true; }
+      pintarControl(); pintarUsuarios(); programarResumen();
+    });
+    const err = (e) => toast(mensajeError(e), 'error');
+    onSnapshot(collection(db, 'inscripciones'), (s) => { inscripciones = s.docs.map((d) => ({ id: d.id, ...d.data() })); repintar(); }, err);
+    onSnapshot(collection(db, 'participantes'), (s) => { participantes = s.docs.map((d) => ({ id: d.id, ...d.data() })); repintar(); }, err);
+    onSnapshot(collection(db, 'calificaciones'), (s) => { calificaciones = s.docs.map((d) => d.data()); pintarControl(); programarResumen(); }, err);
+    onSnapshot(collection(db, 'votosCategoria'), (s) => { votos = s.docs.map((d) => d.data()); pintarControl(); programarResumen(); }, err);
+    onSnapshot(refPas, (s) => { pas = s.exists() ? s.data() : null; pasRecibido = Date.now(); programarMotor(); pintarPasarela(); }, err);
+    onSnapshot(refVotacion, (s) => { votacion = { categoria: null, candidatos: [], ...(s.exists() ? s.data() : {}) }; pintarControl(); }, err);
+    onSnapshot(collection(db, 'usuarios'), (s) => { usuarios = s.docs.map((d) => ({ id: d.id, ...d.data() })); pintarUsuarios(); }, err);
+    pintarTabs();
+  </script>
+</body>
+</html>

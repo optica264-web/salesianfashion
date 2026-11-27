@@ -1,0 +1,207 @@
+rules_version = '2';
+
+// =============================================================
+//  Reglas de seguridad — Salesian Fashion Week 2026
+//  Publícalas en: Firebase Console → Firestore → Reglas
+//  (o con `firebase deploy --only firestore:rules`)
+//
+//  Colecciones:
+//   config/evento            control en vivo (solo admin escribe)
+//   usuarios/{uid}           perfil y rol: encargado | jurado | admin
+//   inscripciones/{carrera}  1 documento por carrera (ID = carrera)
+//   participantes/{carrera_categoria_slot}  máx. 2 por categoría
+//   calificaciones/{participante_jurado}    1 por jurado
+//   votos/{participante_uid}                1 por dispositivo
+//   fotos/{participanteId}                  foto comprimida del participante
+//   config/ceremonia                        estado de la premiación en vivo
+// =============================================================
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- Funciones auxiliares ----------
+    function logueado() { return request.auth != null; }
+    function tienePerfil() { return logueado() && exists(/databases/$(database)/documents/usuarios/$(request.auth.uid)); }
+    function rol() { return get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.rol; }
+    function esAdmin() { return tienePerfil() && rol() == 'admin'; }
+    function esJurado() { return tienePerfil() && rol() == 'jurado'; }
+    function esEncargado() { return tienePerfil() && rol() == 'encargado'; }
+
+    function cfgPath() { return /databases/$(database)/documents/config/evento; }
+    function evento() { return get(cfgPath()).data; }
+    function inscripcionesAbiertas() { return !exists(cfgPath()) || evento().get('inscripcionesAbiertas', true) == true; }
+
+    // Inscripción de una carrera tal como queda DESPUÉS de la escritura (sirve en lotes/transacciones)
+    function inscDe(carreraId) { return getAfter(/databases/$(database)/documents/inscripciones/$(carreraId)).data; }
+    // El admin puede cerrar la edición desde su panel (config/evento.edicionAbierta = false)
+    function edicionAbierta() { return !exists(cfgPath()) || evento().get('edicionAbierta', true) == true; }
+    // Dueño de la carrera y la inscripción aún editable (pendiente, o confirmada con edición abierta)
+    function esDuenoEditable(carreraId) {
+      return logueado() && inscDe(carreraId).uid == request.auth.uid
+        && (inscDe(carreraId).estado == 'pendiente' || (inscDe(carreraId).estado == 'confirmado' && edicionAbierta()));
+    }
+
+    // ---------- Configuración del evento ----------
+    match /config/{id} {
+      allow read: if true;
+      // config/ceremonia (premiación): la pueden controlar admin y jurados
+      allow write: if esAdmin() || (id == 'ceremonia' && esJurado());
+    }
+
+    // ---------- Usuarios ----------
+    match /usuarios/{uid} {
+      allow read: if logueado() && (request.auth.uid == uid || esAdmin());
+      // SIN registro público: solo el admin crea perfiles (y con ellos, los roles).
+      // El primer admin se crea a mano en la consola de Firebase.
+      allow create: if esAdmin();
+      allow update, delete: if esAdmin();
+    }
+
+    // ---------- Inscripciones (ID = carrera → una sola por carrera) ----------
+    match /inscripciones/{carreraId} {
+      allow read: if true;
+
+      function nuevaValida() {
+        let d = request.resource.data;
+        return (esEncargado() || esAdmin())
+          && inscripcionesAbiertas()
+          && d.uid == request.auth.uid
+          && d.carreraId == carreraId
+          && d.estado == 'pendiente'
+          && d.aceptaReglamento == true
+          && d.codigo is string && d.codigo.matches('GALA-2026-[0-9]{4}')
+          && d.carrera is string && d.carrera.size() > 2 && d.carrera.size() <= 80
+          && d.agrupacion is string && d.agrupacion.size() > 2 && d.agrupacion.size() <= 80
+          && d.fechaRegistro == request.time;
+      }
+
+      // create: solo si la carrera NO tiene documento (evita doble inscripción)
+      allow create: if nuevaValida();
+
+      allow update: if esAdmin()
+        // el dueño edita mientras está pendiente (o confirmada con la edición abierta),
+        // sin poder cambiar estado / código / dueño / carrera
+        || (logueado() && resource.data.uid == request.auth.uid
+            && (resource.data.estado == 'pendiente' || (resource.data.estado == 'confirmado' && edicionAbierta()))
+            && request.resource.data.estado == resource.data.estado
+            && request.resource.data.uid == resource.data.uid
+            && request.resource.data.codigo == resource.data.codigo
+            && request.resource.data.carrera == resource.data.carrera)
+        // una inscripción observada (rechazada) puede volver a registrarse
+        || (resource.data.estado == 'rechazado' && nuevaValida());
+
+      allow delete: if esAdmin();
+    }
+
+    // ---------- Participantes ----------
+    match /participantes/{pid} {
+      allow read: if true;
+
+      function datosValidos() {
+        let d = request.resource.data;
+        return d.categoria in ['sombrero', 'cosplay', 'tribus']
+          && d.slot in [1, 2]                                         // 2 por categoría → máx. 6
+          && pid == d.carreraId + '_' + d.categoria + '_' + string(d.slot)
+          && d.nombre is string && d.nombre.size() > 1 && d.nombre.size() <= 80;
+      }
+      allow create: if esAdmin() || (
+        esDuenoEditable(request.resource.data.carreraId) && datosValidos()
+        && request.resource.data.votosPublico == 0 && request.resource.data.sumaPublico == 0);
+
+      allow update: if esAdmin() || (
+        esDuenoEditable(request.resource.data.carreraId) && datosValidos()
+        && request.resource.data.carreraId == resource.data.carreraId
+        && request.resource.data.votosPublico == resource.data.get('votosPublico', 0)
+        && request.resource.data.sumaPublico == resource.data.get('sumaPublico', 0));
+
+      allow delete: if esAdmin() || esDuenoEditable(resource.data.carreraId);
+    }
+
+    // ---------- Fotos de participantes (JPEG comprimido en base64) ----------
+    match /fotos/{fid} {
+      allow read: if true;
+      allow create, update: if esAdmin() || (
+        esDuenoEditable(request.resource.data.carreraId)
+        && fid.split('_')[0] == request.resource.data.carreraId
+        && request.resource.data.foto is string
+        && request.resource.data.foto.size() < 400000);   // ~300 KB máx.
+      allow delete: if esAdmin() || esDuenoEditable(resource.data.carreraId);
+    }
+
+    // ---------- Pistas de música (MP3 partido en trozos de 256 KB) ----------
+    // pistas/{pid}            ficha: nombre, tipo, tamano, partes, duracion, carreraId
+    // pistas/{pid}/partes/{i} trozo en base64
+    // Solo la ven el admin y el encargado dueño de la carrera.
+    function esDuenoDe(carreraId) {
+      return logueado() && get(/databases/$(database)/documents/inscripciones/$(carreraId)).data.uid == request.auth.uid;
+    }
+    match /pistas/{pid} {
+      allow read: if esAdmin() || esDuenoDe(resource.data.carreraId);
+      allow create, update: if esAdmin() || (
+        esDuenoEditable(request.resource.data.carreraId)
+        && pid.split('_')[0] == request.resource.data.carreraId
+        && request.resource.data.partes is int && request.resource.data.partes <= 40
+        && request.resource.data.tamano is int && request.resource.data.tamano <= 8388608);
+      allow delete: if esAdmin() || esDuenoEditable(resource.data.carreraId);
+
+      match /partes/{i} {
+        allow read: if esAdmin() || esDuenoDe(resource.data.carreraId);
+        allow create, update: if esAdmin() || (
+          esDuenoEditable(request.resource.data.carreraId)
+          && pid.split('_')[0] == request.resource.data.carreraId
+          && request.resource.data.d is string && request.resource.data.d.size() < 1000000);
+        allow delete: if esAdmin() || esDuenoEditable(resource.data.carreraId);
+      }
+    }
+
+    // ---------- Calificaciones del jurado ----------
+    match /calificaciones/{cid} {
+      allow read: if true; // transparencia: alimenta el ranking en vivo
+      allow create, update: if esJurado()
+        && cid == request.resource.data.participanteId + '_' + request.auth.uid
+        && request.resource.data.juradoUid == request.auth.uid
+        && request.resource.data.total is number
+        && request.resource.data.total >= 1 && request.resource.data.total <= 10
+        && exists(/databases/$(database)/documents/participantes/$(request.resource.data.participanteId))
+        && evento().get('juradoBloqueado', false) == false;
+      allow delete: if esAdmin();
+    }
+
+    // ---------- Miniaturas (160 px) para la votación del público ----------
+    // Las genera el admin al abrir la votación de una categoría.
+    match /minis/{pid} {
+      allow read: if true;
+      allow write: if esAdmin();
+    }
+
+    // ---------- Votos del público: 1 por persona y por categoría ----------
+    // ID = categoria_uid  →  imposible votar dos veces en la misma categoría.
+    // Cada voto es un documento independiente (no hay un contador compartido
+    // que se trabe cuando cientos de personas votan a la vez).
+    match /votosCategoria/{vid} {
+      allow read: if true; // la pantalla y el admin cuentan los votos en vivo
+
+      function votoValido() {
+        let d = request.resource.data;
+        let cfg = get(/databases/$(database)/documents/config/votacion).data;
+        let part = get(/databases/$(database)/documents/participantes/$(d.participanteId)).data;
+        return logueado()
+          && vid == d.categoria + '_' + request.auth.uid
+          && d.uid == request.auth.uid
+          && d.keys().hasOnly(['categoria', 'participanteId', 'uid', 'fecha'])
+          && d.fecha == request.time
+          && cfg.categoria == d.categoria                         // votación abierta en esa categoría
+          && part.categoria == d.categoria                        // el elegido es de esa categoría
+          && get(/databases/$(database)/documents/inscripciones/$(part.carreraId)).data.estado == 'confirmado';
+      }
+      allow create: if votoValido();
+      // mientras la votación siga abierta, la persona puede cambiar su elección
+      allow update: if votoValido() && resource.data.uid == request.auth.uid;
+      allow delete: if esAdmin();
+    }
+
+    // (colección antigua de votos 1–10: ya no se usa)
+    match /votos/{vid} {
+      allow read, write: if esAdmin();
+    }
+  }
+}

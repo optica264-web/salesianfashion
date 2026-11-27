@@ -1,0 +1,20 @@
+
+# Variables de entorno
+.env
+.env.*
+!.env.example
+
+# Credenciales privadas
+serviceAccountKey.json
+*service-account*.json
+*private-key*
+*.pem
+*.key
+
+# Dependencias
+node_modules/
+
+# Archivos del sistema
+.DS_Store
+Thumbs.db
+js/firebase-config.js

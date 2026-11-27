@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="es" class="scroll-smooth">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0A0E17">
+  <title>La Gala · Salesian Fashion Week 2026</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Kaushan+Script&family=Playfair+Display:ital,wght@0,600;0,800;1,700&family=Poppins:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="assets/theme.css">
+  <link rel="stylesheet" href="assets/tw.css">
+  <!-- Si la página no logra arrancar (archivos desactualizados), avisa en pantalla en vez de quedar vacía -->
+  <script>
+    window.addEventListener('error', function (e) { if (!window.__errorCarga) window.__errorCarga = e.message || 'error'; });
+    setTimeout(function () {
+      if (window.__paginaLista) return;
+      var d = document.createElement('div');
+      d.style.cssText = 'position:fixed;left:16px;right:16px;bottom:16px;z-index:9999;background:#2a0a12;border:1px solid #ff2d55;color:#ffd0da;padding:16px 20px;border-radius:14px;font:15px/1.5 Poppins,system-ui,sans-serif;max-width:760px;margin:0 auto';
+      d.innerHTML = '<b style="color:#fff">⚠️ La página no pudo cargar.</b><br>1) Presiona <b>Ctrl + Shift + R</b>.<br>2) Si sigue igual, en tu carpeta faltan archivos actualizados (sobre todo los de <b>js/</b>): vuelve a copiarlos y ejecuta <b>firebase deploy</b>.' +
+        (window.__errorCarga ? '<br><small style="opacity:.75">Detalle técnico: ' + String(window.__errorCarga).replace(/</g, '&lt;') + '</small>' : '');
+      document.body.appendChild(d);
+    }, 6000);
+  </script>
+</head>
+<body class="fondo-gala">
+  <canvas id="fx" aria-hidden="true"></canvas>
+  <div id="nav"></div>
+
+  <main class="capa">
+    <!-- ================= 1. HERO ================= -->
+    <section class="max-w-6xl mx-auto px-5 pt-10 pb-14 sm:pt-20 text-center">
+      <a id="bannerVoto" href="votar.html" class="hidden mb-6 badge badge-vivo pulso !text-sm !normal-case !tracking-normal">
+        En vivo · La votación está abierta — toca para votar
+      </a>
+      <div><span id="badgeInsc" class="badge badge-abierto pulso">Inscripciones abiertas</span></div>
+
+      <p class="eyebrow mt-7">Universidad Salesiana de Bolivia presenta</p>
+      <h1 class="font-display mt-3 text-[2.9rem] leading-[1.02] sm:text-7xl md:text-8xl font-extrabold">
+        <span class="texto-oro">Salesian</span><br>
+        <span class="italic text-white">Fashion Week</span> <span class="texto-oro">2026</span>
+      </h1>
+      <div class="linea-oro max-w-md mx-auto my-6"></div>
+      <p class="max-w-2xl mx-auto text-white/75 text-base sm:text-lg leading-relaxed">
+        Gala oficial inter-carreras de moda, identidad y expresión. Tres categorías, seis talentos por carrera
+        y una noche evaluada <b class="text-oro2 font-semibold">en vivo</b> por el jurado y el público.
+      </p>
+
+      <div class="mt-8 flex flex-col sm:flex-row gap-3 justify-center">
+        <a id="ctaInscribir" href="login.html?next=panel.html" class="btn btn-oro text-base sm:text-lg px-9">Inscribir Carrera →</a>
+        <a href="#bases" class="btn btn-ghost">Ver bases y requisitos</a>
+      </div>
+
+      <div id="countdown" class="hidden mt-10 flex justify-center gap-2 sm:gap-3"></div>
+
+      <!-- Prueba social: números en vivo -->
+      <div class="mt-12 grid grid-cols-2 sm:grid-cols-4 gap-3 max-w-3xl mx-auto">
+        <div class="card p-4"><p id="stCarreras" class="font-display text-3xl text-oro">0</p><p class="text-xs text-white/55 mt-1">Carreras confirmadas</p></div>
+        <div class="card p-4"><p id="stParticipantes" class="font-display text-3xl text-oro">0</p><p class="text-xs text-white/55 mt-1">Participantes</p></div>
+        <div class="card p-4"><p class="font-display text-3xl text-oro">3</p><p class="text-xs text-white/55 mt-1">Categorías</p></div>
+        <div class="card p-4"><p class="font-display text-3xl text-oro">6</p><p class="text-xs text-white/55 mt-1">Talentos por carrera</p></div>
+      </div>
+    </section>
+
+    <!-- ================= 2. INFORMACIÓN ================= -->
+    <section id="info" class="max-w-6xl mx-auto px-5 py-14">
+      <div class="text-center mb-10 reveal">
+        <p class="eyebrow">Información del evento</p>
+        <h2 class="font-display text-3xl sm:text-4xl mt-2">Una noche de <span class="texto-oro italic">alfombra dorada</span></h2>
+      </div>
+      <div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <article class="card card-hover p-6 reveal">
+          <div class="text-3xl">📅</div>
+          <h3 class="font-semibold mt-3 text-oro2">Fecha y hora</h3>
+          <p id="infFecha" class="text-white/75 text-sm mt-1"></p>
+        </article>
+        <article class="card card-hover p-6 reveal">
+          <div class="text-3xl">📍</div>
+          <h3 class="font-semibold mt-3 text-oro2">Lugar</h3>
+          <p id="infLugar" class="text-white/75 text-sm mt-1"></p>
+        </article>
+        <article class="card card-hover p-6 reveal">
+          <div class="text-3xl">⚡</div>
+          <h3 class="font-semibold mt-3 text-oro2">Evaluación en vivo</h3>
+          <p class="text-white/75 text-sm mt-1">Tras cada pasarela el jurado califica desde su celular. Al cerrar cada categoría, el público elige a su favorito escaneando un QR.</p>
+        </article>
+        <article class="card card-hover p-6 reveal">
+          <div class="text-3xl">⚖️</div>
+          <h3 class="font-semibold mt-3 text-oro2">Puntaje final</h3>
+          <p class="text-white/75 text-sm mt-1"><b id="infPeso">70 % jurado · 30 % público</b>. El favorito del público suma 10 puntos y el resto en proporción a sus votos.</p>
+        </article>
+      </div>
+    </section>
+
+    <!-- ================= CATEGORÍAS ================= -->
+    <section class="max-w-6xl mx-auto px-5 py-10">
+      <div class="text-center mb-10 reveal">
+        <p class="eyebrow">Categorías</p>
+        <h2 class="font-display text-3xl sm:text-4xl mt-2">Elige tu escenario</h2>
+      </div>
+      <div id="gridCategorias" class="grid md:grid-cols-3 gap-4"></div>
+    </section>
+
+    <!-- ================= CÓMO SE VOTA ================= -->
+    <section class="max-w-6xl mx-auto px-5 py-14">
+      <div class="card p-6 sm:p-10 reveal">
+        <div class="text-center mb-8">
+          <p class="eyebrow">Votación interactiva</p>
+          <h2 class="font-display text-3xl sm:text-4xl mt-2">El público también es jurado</h2>
+        </div>
+        <ol class="grid sm:grid-cols-3 gap-6 text-center">
+          <li><div class="mx-auto w-14 h-14 rounded-full border border-oro/60 grid place-items-center font-display text-2xl text-oro">1</div>
+            <p class="font-semibold mt-3">Escanea el QR</p><p class="text-sm text-white/60 mt-1">Aparece en la pantalla gigante. Sin descargar nada.</p></li>
+          <li><div class="mx-auto w-14 h-14 rounded-full border border-oro/60 grid place-items-center font-display text-2xl text-oro">2</div>
+            <p class="font-semibold mt-3">Elige a tu favorito</p><p class="text-sm text-white/60 mt-1">Un voto por categoría: Sombrero, Cosplay y Tribus Urbanas.</p></li>
+          <li><div class="mx-auto w-14 h-14 rounded-full border border-oro/60 grid place-items-center font-display text-2xl text-oro">3</div>
+            <p class="font-semibold mt-3">Vive la premiación</p><p class="text-sm text-white/60 mt-1">Los ganadores se revelan en la pantalla gigante.</p></li>
+        </ol>
+        <div class="text-center mt-8"><a href="votar.html" class="btn btn-ghost">Ir a la votación</a></div>
+      </div>
+    </section>
+
+    <!-- ================= BASES ================= -->
+    <section id="bases" class="max-w-4xl mx-auto px-5 py-10">
+      <div class="text-center mb-8 reveal">
+        <p class="eyebrow">Reglamento resumido</p>
+        <h2 class="font-display text-3xl sm:text-4xl mt-2">Bases y requisitos</h2>
+      </div>
+      <ul class="card p-6 sm:p-8 space-y-4 text-white/80 text-sm sm:text-base reveal">
+        <li class="flex gap-3"><span class="text-oro">◆</span><span>Cada carrera se inscribe <b>una sola vez</b>, a través de su <b>encargado o delegado oficial</b> con cuenta en la plataforma.</span></li>
+        <li class="flex gap-3"><span class="text-oro">◆</span><span><b>2 participantes por categoría</b>: <b>máximo 6 por carrera</b>.</span></li>
+        <li class="flex gap-3"><span class="text-oro">◆</span><span>La <b>foto</b> y la <b>pista musical</b> de cada participante se suben directamente en la plataforma.</span></li>
+        <li class="flex gap-3"><span class="text-oro">◆</span><span>La inscripción queda <b>pendiente</b> hasta que la organización la valide; luego aparece como <b>Confirmada</b> en esta página.</span></li>
+        <li class="flex gap-3"><span class="text-oro">◆</span><span>Se califica: vestuario y producción, actitud y pasarela, creatividad e innovación, y fidelidad a la categoría.</span></li>
+        <li class="flex gap-3"><span class="text-oro">◆</span><span>Se exige respeto, puntualidad y contenido apto para todo público. La organización puede descalificar por incumplimiento.</span></li>
+      </ul>
+    </section>
+
+    <!-- ================= 4. CARRERAS INSCRITAS ================= -->
+    <section id="carreras" class="max-w-6xl mx-auto px-5 py-14">
+      <div class="text-center mb-10 reveal">
+        <p class="eyebrow">Prueba social en vivo</p>
+        <h2 class="font-display text-3xl sm:text-4xl mt-2">Carreras inscritas</h2>
+      </div>
+      <div id="gridCarreras" class="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div class="skeleton h-32"></div><div class="skeleton h-32"></div><div class="skeleton h-32"></div>
+      </div>
+    </section>
+
+    <footer class="border-t border-oro/10 mt-10 py-10 text-center text-sm text-white/45 px-5">
+      <p class="font-display text-lg"><span class="texto-oro">Salesian Fashion Week</span> 2026</p>
+      <p class="mt-1">Universidad Salesiana de Bolivia · Tu estilo, tus reglas, tu identidad.</p>
+    </footer>
+  </main>
+
+  <script type="module">
+    window.__paginaLista = true; // solo se ejecuta si todos los archivos importados cargaron bien
+    import { montarNavbar, EVENTO, CATEGORIAS, TOTAL_CUPOS, esc, $, activarReveal, cuentaRegresiva, animarNumero } from './js/ui.js';
+    import { db, escucharEvento, escucharVotacion } from './js/core.js';
+    import { polvoDorado } from './js/fx.js';
+    import { collection, query, where, onSnapshot, getDocs } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+
+    montarNavbar('gala.html');
+    polvoDorado($('#fx'));
+
+    // ---- Datos fijos del evento ----
+    $('#infFecha').textContent = `${EVENTO.fechaTexto} · ${EVENTO.hora}`;
+    $('#infLugar').textContent = EVENTO.lugar;
+    cuentaRegresiva($('#countdown'), EVENTO.fechaISO);
+
+    $('#gridCategorias').innerHTML = CATEGORIAS.map((c) => `
+      <article class="card card-hover p-7 text-center reveal">
+        <div class="mx-auto w-20 h-20 rounded-full grid place-items-center text-4xl border-2 border-oro/60 bg-gradient-to-b from-oro/15 to-transparent shadow-[0_0_30px_-5px_rgba(212,175,55,.5)]">${c.icono}</div>
+        <h3 class="font-display text-2xl mt-4 text-oro2">${c.nombre}</h3>
+        <p class="text-white/65 text-sm mt-2">${c.desc}</p>
+        <p class="text-xs text-white/40 mt-4 uppercase tracking-widest">2 participantes por carrera</p>
+      </article>`).join('');
+    activarReveal();
+
+    // ---- Estado del evento en vivo ----
+    escucharEvento((ev) => {
+      const abiertas = ev.inscripcionesAbiertas !== false;
+      const b = $('#badgeInsc');
+      b.textContent = abiertas ? 'Inscripciones abiertas' : 'Inscripciones cerradas';
+      b.className = `badge pulso ${abiertas ? 'badge-abierto' : 'badge-rechazado'}`;
+      $('#ctaInscribir').textContent = abiertas ? 'Inscribir Carrera →' : 'Panel de encargados →';
+      const pj = Math.round((ev.pesoJurado ?? 0.7) * 100);
+      $('#infPeso').textContent = `${pj} % jurado · ${100 - pj} % público`;
+    });
+
+    escucharVotacion((v) => {
+      $('#bannerVoto').classList.toggle('hidden', !v.categoria);
+      $('#bannerVoto').classList.toggle('inline-flex', !!v.categoria);
+    });
+
+    // ---- Carreras confirmadas (tiempo real) ----
+    const grid = $('#gridCarreras');
+    const vacio = (msg) => `<div class="sm:col-span-2 lg:col-span-3 card p-10 text-center text-white/55">
+        <div class="text-4xl mb-2">✨</div>${msg}</div>`;
+
+    if (!db) {
+      grid.innerHTML = vacio('Aquí aparecerán las carreras confirmadas.');
+    } else {
+      let confirmadas = [], participantes = [];
+      const pintar = () => {
+        animarNumero($('#stCarreras'), confirmadas.length);
+        const ids = new Set(confirmadas.map((c) => c.id));
+        const mios = participantes.filter((p) => ids.has(p.carreraId));
+        animarNumero($('#stParticipantes'), mios.length);
+        if (!confirmadas.length) { grid.innerHTML = vacio('Sé la primera carrera en confirmar su participación.'); return; }
+        grid.innerHTML = confirmadas.sort((a, b) => a.carrera.localeCompare(b.carrera)).map((c) => {
+          const ps = mios.filter((p) => p.carreraId === c.id);
+          const chips = CATEGORIAS.map((k) => `<span class="text-xs text-white/60">${k.icono} ${ps.filter((p) => p.categoria === k.id).length}/2</span>`).join('');
+          return `<article class="card card-hover p-5 reveal visible">
+              <div class="flex items-start justify-between gap-3">
+                <div class="min-w-0">
+                  <h3 class="font-display text-xl text-white truncate">${esc(c.carrera)}</h3>
+                  <p class="text-sm text-white/55 truncate">${esc(c.agrupacion)}</p>
+                </div>
+                <span class="badge badge-confirmado shrink-0">✓ Confirmado</span>
+              </div>
+              <div class="linea-oro my-4 opacity-40"></div>
+              <div class="flex items-center justify-between"><div class="flex gap-3">${chips}</div>
+                <span class="text-xs text-oro2 font-semibold">${ps.length}/${TOTAL_CUPOS}</span></div>
+            </article>`;
+        }).join('');
+      };
+      onSnapshot(query(collection(db, 'inscripciones'), where('estado', '==', 'confirmado')),
+        async (s) => {
+          confirmadas = s.docs.map((d) => ({ id: d.id, ...d.data() }));
+          // participantes: lectura única (no en vivo) para no gastar una lectura por cada voto
+          try { participantes = (await getDocs(collection(db, 'participantes'))).docs.map((d) => ({ id: d.id, ...d.data() })); } catch {}
+          pintar();
+        },
+        (e) => { console.error(e); grid.innerHTML = vacio('No se pudo cargar la lista (revisa las reglas de Firestore).'); });
+    }
+  </script>
+</body>
+</html>
