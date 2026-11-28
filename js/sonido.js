@@ -11,27 +11,62 @@
 //  en pantalla.html toca "🔊 Activar sonido" una vez.
 // =============================================================
 
-let ctx = null, master = null, bufRuido = null;
-const pistas = {}; // nombre -> HTMLAudioElement (si el archivo existe)
+let ctx = null, master = null, salida = null, bufRuido = null, limite = 0;
+const pistas = {};
+let buscandoEfectos = false;
 
-export const audioActivo = () => !!ctx && ctx.state === 'running';
+export const audioActivo = () => ctx?.state === 'running' && performance.now() < limite;
+
+export function conectarAudio(el) {
+  ctx.createMediaElementSource(el).connect(salida);
+}
 
 export async function activarAudio() {
   if (!ctx) {
     ctx = new (window.AudioContext || window.webkitAudioContext)();
-    master = ctx.createGain();
-    master.gain.value = 0.9;
-    master.connect(ctx.destination);
-    // ¿Hay música propia?
-    for (const n of ['suspenso', 'ganador']) {
-      try {
-        const r = await fetch(`assets/audio/${n}.mp3`, { method: 'HEAD' });
-        if (r.ok) { const a = new Audio(`assets/audio/${n}.mp3`); a.preload = 'auto'; pistas[n] = a; }
-      } catch { /* sin archivo: se usa sonido sintetizado */ }
-    }
+    salida = ctx.createGain();
+    salida.gain.value = 0;
+    salida.connect(ctx.destination);
   }
   await ctx.resume();
-  return audioActivo();
+}
+
+export function habilitarSalida(hasta, cargarEfectos = true) {
+  limite = hasta;
+  if (!master) {
+    master = ctx.createGain();
+    master.gain.value = 0.9;
+    master.connect(salida);
+  }
+  const t = ctx.currentTime;
+  salida.gain.cancelScheduledValues(t);
+  salida.gain.setValueAtTime(hasta > performance.now() ? 1 : 0, t);
+  if (Number.isFinite(hasta) && hasta > performance.now()) {
+    salida.gain.setValueAtTime(0, t + (hasta - performance.now()) / 1000);
+  }
+  if (cargarEfectos && !buscandoEfectos) {
+    buscandoEfectos = true;
+    for (const n of ['suspenso', 'ganador']) {
+      const url = `assets/audio/${n}.mp3`;
+      fetch(url, { method: 'HEAD' }).then((r) => {
+        if (!r.ok || !r.headers.get('Content-Type')?.startsWith('audio/')) return;
+        const a = new Audio(url);
+        a.preload = 'auto';
+        conectarAudio(a);
+        pistas[n] = a;
+      }).catch(() => {});
+    }
+  }
+}
+
+export function silenciarSalida() {
+  limite = 0;
+  if (!ctx) return;
+  salida.gain.cancelScheduledValues(ctx.currentTime);
+  salida.gain.setValueAtTime(0, ctx.currentTime);
+  master?.disconnect();
+  master = null;
+  Object.values(pistas).forEach((a) => a.pause());
 }
 
 function ruido() {
@@ -46,9 +81,10 @@ function reproducirPista(nombre, { loop = false } = {}) {
   const a = pistas[nombre];
   if (!a) return null;
   a.loop = loop; a.currentTime = 0; a.volume = 1;
+  clearTimeout(a.fundido);
   a.play().catch(() => {});
   return () => { // detener con fundido
-    const paso = () => { a.volume = Math.max(0, a.volume - 0.08); if (a.volume > 0) setTimeout(paso, 50); else a.pause(); };
+    const paso = () => { a.volume = Math.max(0, a.volume - 0.08); if (a.volume > 0 && audioActivo()) a.fundido = setTimeout(paso, 50); else a.pause(); };
     paso();
   };
 }
@@ -80,7 +116,7 @@ export function redoble() {
   let activo = true;
   const t0 = ctx.currentTime; let t = t0 + 0.05;
   const programar = () => {
-    if (!activo) return;
+    if (!activo || !audioActivo()) return;
     const hasta = ctx.currentTime + 0.5;
     while (t < hasta) {
       const k = Math.min(1, (t - t0) / 9);

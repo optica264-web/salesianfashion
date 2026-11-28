@@ -42,7 +42,8 @@
       </div>
       <div class="flex items-center gap-2 shrink-0">
         <span id="estadoVoto" class="badge"></span>
-        <span id="modoAuto" class="hidden badge badge-abierto" title="Esta pantalla cambia sola de participante y reproduce las pistas">⚙️ Automática</span>
+        <span id="modoAuto" class="hidden badge badge-abierto" title="Esta pantalla puede avanzar la pasarela automáticamente">⚙️ Automática</span>
+        <button id="btnMedios" class="hidden btn btn-ghost btn-sm">Preparar pistas</button>
         <button id="btnAudio" class="btn btn-ghost btn-sm">🔇 Activar sonido</button>
         <span id="reloj" class="font-display tv-texto text-oro tabular-nums max-md:!hidden"></span>
         <button id="btnFull" class="btn btn-ghost btn-sm" title="Pantalla completa (F)">⛶</button>
@@ -66,23 +67,43 @@
   <!-- Podio de ganadores -->
   <div id="podio" class="hidden fixed inset-0 z-50 bg-noche/95 backdrop-blur-md overflow-auto p-6 lg:p-10"></div>
 
+  <dialog id="medios" class="card bg-noche text-white p-6" style="width:min(34rem,90vw);max-height:80vh">
+    <h2 class="font-display text-2xl">Preparar pistas para el evento</h2>
+    <p id="mediosResumen" class="mt-3" aria-live="polite"></p>
+    <p id="mediosSinPista" class="text-sm"></p>
+    <p id="mediosEstado" class="text-amber-300 text-sm" role="status"></p>
+    <ul id="mediosLista" class="mt-3 space-y-1 text-sm"></ul>
+    <div class="flex gap-2 mt-4">
+      <button id="mediosPreparar" class="btn btn-oro btn-sm">Descargar pendientes y reintentar</button>
+      <form method="dialog"><button class="btn btn-ghost btn-sm">Cerrar</button></form>
+    </div>
+  </dialog>
+
   <script type="module">
     window.__paginaLista = true; // solo se ejecuta si todos los archivos importados cargaron bien
-    import { CATEGORIAS, $, esc, categoria, fmtNum, calcularRanking, htmlRanking, animarNumero, iniciales, contarVotos } from './js/ui.js';
-    import { db, escucharEvento, escucharVotacion, fotoDe, descargarPista, precargarPistas, usuarioActual, perfilDe } from './js/core.js';
-    import { restanteDe, duracionPara, fmtReloj, crearMotor, abrirVotacionCategoria } from './js/pasarela.js';
+    import { CATEGORIAS, $, esc, categoria, fmtNum, animarNumero, iniciales, imagenJpeg, participantesElegibles, idAleatorio } from './js/ui.js';
+    import { db, escucharDatos, escucharEvento, escucharVotacion, fotoDe, descargarPistaProyeccion, usuarioActual, perfilDe } from './js/core.js';
+    import { restanteDe, duracionPara, fmtReloj, crearMotor, inicioDe, posicionDe } from './js/pasarela.js';
     import { polvoDorado, explosionConfeti, fuegosArtificiales } from './js/fx.js';
+    import { publicarConteoVotos } from './js/resultados.js';
     import { construirPasos, ordenNominados } from './js/ceremonia.js';
-    import { activarAudio, audioActivo, redoble, platillo, whoosh, campana, fanfarria, estallido } from './js/sonido.js';
-    import { collection, doc, onSnapshot, query, where } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+    import { proximosTurnos, ultimoIngresado } from './js/ingreso.js';
+    import { activarAudio, audioActivo, conectarAudio, habilitarSalida, silenciarSalida, redoble, platillo, whoosh, campana, fanfarria, estallido } from './js/sonido.js';
+    import { ahoraServidor, calibrarReloj, relojCalibrado, renovarAudio, soltarAudio, versionesLocales,
+      versionPista, pistaLocal, guardarPistaLocal } from './js/proyeccion.js';
+    import { collection, doc, getDocFromServer, onSnapshot } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 
     polvoDorado($('#fx'), { cantidad: 90 });
 
     const urlVoto = new URL('votar.html', location.href).href;
     const qr = (size) => `https://api.qrserver.com/v1/create-qr-code/?size=${size}x${size}&margin=8&data=${encodeURIComponent(urlVoto)}`;
 
-    let evento = {}, participantes = [], calificaciones = [], votosPrevios = {}, pidPintado = null, confetiLoop = null;
-    let votos = [], votacion = { categoria: null, candidatos: [] };
+    let evento = {}, participantes = [], votosPrevios = {}, pidPintado = null, confetiLoop = null;
+    let conteo = {}, conteoLocal = {}, podioPublicado = {};
+    const totalCategoria = (cat) => Math.max(0, ...[conteo, conteoLocal]
+      .filter((c) => c.categoria === cat && c.ronda === votacion.ronda).map((c) => c.total));
+    let votacion = { categoria: null, candidatos: [] };
+    let ingreso = null; // config/ingreso (orden por ciclos)
 
     // Reloj y pantalla completa
     setInterval(() => ($('#reloj').textContent = new Date().toLocaleTimeString('es-BO', { hour: '2-digit', minute: '2-digit' })), 1000);
@@ -122,7 +143,7 @@
 
     function modoActual() {
       if (votacion.categoria) return { modo: 'votacion', cat: votacion.categoria };
-      const p = participantes.find((x) => x.id === evento.enEscena);
+      const p = participantes.find((x) => x.id === participanteEnEscena());
       if (p) return { modo: 'escena', p };
       return { modo: 'espera' };
     }
@@ -136,7 +157,8 @@
       const m = modoActual();
       const clave = JSON.stringify([
         m.modo, m.cat, m.p?.id, m.p?.nombre, m.p?.presentacion, m.p?.fotoV, m.p?.tieneFoto,
-        (votacion.candidatos || []).length, pas?.activa, pas?.indice, pas?.orden?.length, pas?.terminada, pas?.categoria,
+        votacion, pas?.activa, pas?.indice, pas?.orden?.length, pas?.terminada, pas?.categoria,
+        ingreso?.id, ingreso?.revision,
       ]);
       if (clave !== clavePintada || forzar) {
         clavePintada = clave;
@@ -171,9 +193,9 @@
             </div>
           </div>
         </div>`;
-      if (p.tieneFoto) fotoDe(p.id, p.fotoV || 0).then((src) => {
-        const im = $('#fotoEscena');
-        if (im && src) { im.onload = () => im.classList.remove('opacity-0'); im.src = src; }
+      const im = $('#fotoEscena');
+      if (p.tieneFoto && im) fotoDe(p.id, p.fotoV || 0).then((src) => {
+        if (im.isConnected && src) { im.onload = () => im.classList.remove('opacity-0'); im.src = src; }
       });
       pintarLateral();
       actualizarReloj();
@@ -216,7 +238,7 @@
       box.style.cssText = `display:grid;gap:1.4vh 1vw;justify-content:center;align-content:center;grid-template-columns:repeat(${g.cols},${Math.floor(g.lado)}px)`;
       box.innerHTML = cands.map((k) => `
         <div class="min-w-0 text-center">
-          ${k.mini ? `<img src="${k.mini}" alt="" class="w-full aspect-[3/4] object-cover rounded-[1.2vh] border border-oro/40">`
+          ${imagenJpeg(k.mini) ? `<img src="${imagenJpeg(k.mini)}" alt="" class="w-full aspect-[3/4] object-cover rounded-[1.2vh] border border-oro/40">`
             : `<div class="w-full aspect-[3/4] rounded-[1.2vh] border border-oro/30 grid place-items-center font-display text-oro/60" style="font-size:${Math.floor(g.lado / 3)}px">${esc(iniciales(k.nombre))}</div>`}
           <p class="tv-chico font-semibold mt-[.5vh] truncate">${esc(k.nombre)}</p>
           <p class="tv-chico text-white/45 truncate" style="font-size:.85em">${esc(k.carrera)}</p>
@@ -239,7 +261,7 @@
               <p class="tv-chico uppercase tracking-[.3em] text-white/50">votos recibidos</p>
             </div>
           </div>`;
-        votosPrevios[votacion.categoria] = votos.filter((v) => v.categoria === votacion.categoria).length;
+        votosPrevios[votacion.categoria] = totalCategoria(votacion.categoria);
         $('#nVotos').dataset.v = 0;
         return;
       }
@@ -270,6 +292,32 @@
           ${tarjetaQR('Al terminar la categoría, ¡vota aquí!')}`;
         return;
       }
+      // Orden de ingreso por ciclos: quien está en escena + los próximos turnos
+      if (ingreso?.estado === 'en-curso') {
+        const actualPid = ultimoIngresado(ingreso.historial || []);
+        const actual = actualPid && actualPid === evento.enEscena ? ingreso.turnos.find((t) => t.pid === actualPid) : null;
+        const siguientes = proximosTurnos(ingreso, actual ? 3 : 4);
+        const ref = actual || siguientes[0];
+        const cat = categoria(ref.categoria);
+        const fila = (t, ahora) => `<li class="flex items-center gap-[1vw] rounded-[1.2vh] px-[1vw] py-[1vh] ${ahora ? 'bg-oro/15 border border-oro/50' : 'bg-black/25'}">
+            <span class="flex-1 min-w-0"><span class="block tv-texto truncate ${ahora ? 'font-semibold' : 'text-white/80'}">${esc(t.nombre)}</span>
+              <span class="block tv-chico text-white/45 truncate">${esc(t.carrera)} · ${esc(categoria(t.categoria).nombre)}</span></span>
+            ${ahora ? '<span class="badge badge-vivo !text-[1.3vh]">Ahora</span>' : ''}
+          </li>`;
+        lat.innerHTML = `
+          <div class="card flex-1 min-h-0 flex flex-col p-[2.5vh] overflow-hidden">
+            <div class="flex items-baseline justify-between gap-2 shrink-0">
+              <p class="font-display tv-texto text-oro2">${cat.icono} ${esc(cat.nombre)}</p>
+              <p class="tv-chico text-white/50">Ciclo ${Number(ref.ciclo)}</p>
+            </div>
+            <p class="tv-chico uppercase tracking-[.3em] text-white/40 mt-[1.2vh] shrink-0">Orden de ingreso</p>
+            <ol class="mt-[1vh] flex-1 min-h-0 flex flex-col gap-[1vh] overflow-hidden">
+              ${actual ? fila(actual, true) : ''}${siguientes.map((t) => fila(t, false)).join('')}
+            </ol>
+          </div>
+          ${tarjetaQR('Al terminar la categoría, ¡vota aquí!')}`;
+        return;
+      }
       lat.innerHTML = tarjetaQR('Escanea y deja la página abierta para votar', true);
     }
 
@@ -277,7 +325,7 @@
     function actualizarContador() {
       const cat = votacion.categoria;
       if (!cat || !$('#nVotos')) return;
-      const total = votos.filter((v) => v.categoria === cat).length;
+      const total = totalCategoria(cat);
       const nuevos = total - (votosPrevios[cat] ?? total);
       for (let i = 0; i < Math.min(nuevos, 10); i++) setTimeout(() => flotante('+1'), i * 110);
       votosPrevios[cat] = total;
@@ -302,7 +350,6 @@
       $('#podio').classList.toggle('hidden', !on);
       if (celebrar || !on) clearInterval(confetiLoop);
       if (!on) return;
-      const todos = calcularRanking(participantes, calificaciones, evento.pesoJurado, contarVotos(votos)).filter((r) => r.final > 0);
       $('#podio').innerHTML = `
         <div class="text-center mb-8">
           <p class="eyebrow">Salesian Fashion Week 2026</p>
@@ -310,17 +357,18 @@
         </div>
         <div class="grid lg:grid-cols-3 gap-6 max-w-7xl mx-auto">
           ${CATEGORIAS.map((c) => {
-            const t = todos.filter((r) => r.categoria === c.id);
-            const g = t[0];
+            const t = podioPublicado[c.id] || [];
+            const g = t.find((f) => f.puesto === 1 && !f.empate);
+            const otros = t.filter((f) => f !== g);
             return `<div class="card p-7 text-center">
               <p class="text-oro2 font-semibold text-lg">${c.icono} ${c.nombre}</p>
-              ${g ? `<div class="text-6xl mt-4">👑</div>
-                ${g.tieneFoto ? `<img data-fotow="${g.id}" data-v="${g.fotoV || 0}" alt="" class="mx-auto mt-2 w-44 h-56 object-cover rounded-2xl border-2 border-oro shadow-[0_0_50px_rgba(212,175,55,.5)]">` : ''}
+              ${t.length ? `${g ? `<div class="text-6xl mt-4">👑</div>
+                ${g.tieneFoto ? `<img data-fotow="${esc(g.id)}" data-v="${esc(g.fotoV || 0)}" alt="" class="mx-auto mt-2 w-44 h-56 object-cover rounded-2xl border-2 border-oro shadow-[0_0_50px_rgba(212,175,55,.4)]">` : ''}
                 <p class="font-display text-4xl mt-2">${esc(g.nombre)}</p>
                 <p class="text-white/60">${esc(g.carrera)}</p>
                 <p class="font-display text-6xl text-oro mt-3">${fmtNum(g.final, 2)}</p>
-                <div class="linea-oro my-5 opacity-50"></div>
-                ${t.slice(1, 3).map((r, i) => `<p class="text-lg">${i ? '🥉' : '🥈'} <b>${esc(r.nombre)}</b> <span class="text-white/50 text-sm">· ${esc(r.carrera)} · ${fmtNum(r.final, 2)}</span></p>`).join('')}`
+                <div class="linea-oro my-4 opacity-40"></div>` : ''}
+                ${otros.map((r) => `<p class="text-lg">${Number(r.puesto)}°${r.empate ? ' compartido' : ''} · <b>${esc(r.nombre)}</b> <span class="text-white/50 text-sm">· ${esc(r.carrera)} · ${fmtNum(r.final, 2)}</span></p>`).join('')}`
               : '<p class="text-white/50 mt-6">Sin resultados</p>'}
             </div>`;
           }).join('')}
@@ -341,16 +389,33 @@
     // =============================================================
     let cerPrev = { id: null, paso: -1 }, fuegos = null, pararRedoble = null;
 
-    // ---- Sonido (el navegador exige un clic) ----
     const pintarBotonesAudio = () => {
       const on = audioActivo();
-      $('#btnAudio').textContent = on ? '🔊 Sonido activo' : '🔇 Activar sonido';
+      $('#btnAudio').textContent = on ? '🔊 Desactivar sonido' : '🔇 Activar sonido';
       $('#btnAudioCer').classList.toggle('hidden', on);
     };
     const encenderAudio = async () => {
-      await activarAudio(); pintarBotonesAudio();
-      if (canales[activo].el.paused) musicaPid = null; // reintentar si estaba bloqueada
-      sincronizarMusica();
+      if (ensayo) {
+        try {
+          if (audioActivo()) silenciarSalida();
+          else { await activarAudio(); habilitarSalida(Infinity, false); }
+          pintarBotonesAudio();
+        } catch (e) { aviso(e.message); }
+        return;
+      }
+      if (!puedeSonar) { aviso('Inicia sesión como admin en el equipo de proyección.'); return; }
+      if (cambiandoAudio) return;
+      if (solicitarAudio) { await apagarSalida(); return; }
+      solicitarAudio = true;
+      try {
+        await activarAudio();
+        if (!conectado) { conectarAudio(reproducir); conectado = true; }
+        void actualizarHora();
+        if (solicitarAudio) await confirmarSalida();
+      } catch (e) {
+        solicitarAudio = false;
+        aviso('No se pudo activar el sonido: ' + e.message);
+      }
     };
     $('#btnAudio').onclick = encenderAudio;
     $('#btnAudioCer').onclick = encenderAudio;
@@ -359,7 +424,7 @@
       ch === ' ' ? ' ' : `<span class="letra" style="animation-delay:${(d0 + i * 0.055).toFixed(2)}s">${esc(ch)}</span>`).join('');
 
     const htmlFoto = (f) => f.tieneFoto
-      ? `<img data-pid="${f.id}" data-v="${f.fotoV || 0}" alt="">`
+      ? `<img data-pid="${esc(f.id)}" data-v="${esc(f.fotoV || 0)}" alt="">`
       : `<div class="w-full h-full grid place-items-center font-display text-7xl text-oro/70 bg-gradient-to-b from-oro/10 to-transparent">${esc(iniciales(f.nombre))}</div>`;
 
     function tarjeta(f, { visible = true, nuevo = false, puesto = null, cintaNueva = false, apagado = false } = {}) {
@@ -400,14 +465,14 @@
       const fin = c.finalistas, n = fin.length;
       const pasos = construirPasos(n);
       const k = Math.max(0, Math.min(c.paso || 0, pasos.length - 1));
-      const id = `${c.categoria}:${c.iniciada?.seconds || c.iniciada || ''}`;
+      const id = c.id || c.iniciada;
       if (id === cerPrev.id && k === cerPrev.paso) return;          // nada nuevo
       const avanza = (id === cerPrev.id && k === cerPrev.paso + 1) || (id !== cerPrev.id && k === 0);
       cerPrev = { id, paso: k };
 
       const p = pasos[k];
       const cat = categoria(c.categoria);
-      const orden = ordenNominados(fin);
+      const orden = c.id ? fin : ordenNominados(fin);
       const porPuesto = (q) => fin.find((f) => f.puesto === q);
       if (p.tipo !== 'suspenso') { pararRedoble?.(); pararRedoble = null; }
       if (!['ganador', 'podio'].includes(p.tipo)) { fuegos?.detener(); fuegos = null; }
@@ -449,7 +514,7 @@
         }
 
         case 'suspenso': {
-          const top2 = ordenNominados(fin.filter((f) => f.puesto <= 2));
+          const top2 = ordenNominados(fin.filter((f) => c.id ? f.finalista : f.puesto <= 2));
           const resto = [...fin].filter((f) => f.puesto > 2).sort((a, b) => a.puesto - b.puesto);
           html = `${cabecera}
             <div class="flex justify-center gap-[13vw] cer-latido -mt-8">
@@ -457,7 +522,7 @@
             <div class="cer-foco z-20"></div>
             <p class="absolute bottom-[7vh] inset-x-0 text-center cer-titulo text-6xl xl:text-7xl text-white z-30 cer-sube">Y el ganador es<span class="puntos"></span></p>
             ${resto.length ? `<div class="absolute bottom-6 inset-x-0 flex justify-center gap-8 text-white/45 text-sm z-30">
-              ${resto.map((f) => `<span>${f.puesto}° ${esc(f.nombre)}</span>`).join('')}</div>` : ''}`;
+              ${resto.map((f) => `<span>${Number(f.puesto)}° ${esc(f.nombre)}</span>`).join('')}</div>` : ''}`;
           if (avanza) { pararRedoble?.(); pararRedoble = redoble(); }
           break;
         }
@@ -497,11 +562,11 @@
               <p class="font-display text-2xl xl:text-3xl mt-3 text-center leading-tight">${esc(f.nombre)}</p>
               <p class="text-white/55 text-sm text-center">${esc(f.carrera)} · <b class="text-oro2">${fmtNum(f.final, 2)}</b></p>
               <div class="cer-escalon w-full mt-3 ${altura[f.puesto]}" style="animation-delay:${0.2 + i * 0.35}s">
-                <span class="font-display text-6xl text-oro">${f.puesto}</span></div>
+                <span class="font-display text-6xl text-oro">${Number(f.puesto)}</span></div>
             </div>`).join('');
           const otros = fin.filter((f) => f.puesto > 3).sort((a, b) => a.puesto - b.puesto);
           html = cabecera + `<div class="flex items-end justify-center gap-6 xl:gap-10 mt-28">${cols}</div>
-            ${otros.length ? `<p class="mt-6 text-white/55">${otros.map((f) => `${f.puesto}° ${esc(f.nombre)} (${esc(f.carrera)}) · ${fmtNum(f.final, 2)}`).join(' &nbsp;·&nbsp; ')}</p>` : ''}`;
+            ${otros.length ? `<p class="mt-6 text-white/55">${otros.map((f) => `${Number(f.puesto)}° ${esc(f.nombre)} (${esc(f.carrera)}) · ${fmtNum(f.final, 2)}`).join(' &nbsp;·&nbsp; ')}</p>` : ''}`;
           despues = () => { encenderFuegos(1); if (avanza) { campana(); explosionConfeti(4000); } };
           break;
         }
@@ -515,7 +580,8 @@
     const precargar = (c) => c?.finalistas?.forEach((f) => f.tieneFoto && fotoDe(f.id, f.fotoV || 0));
 
     // ---- Modo ensayo sin Firebase: pantalla.html?ensayo  (flechas ← → para avanzar) ----
-    if (new URLSearchParams(location.search).has('ensayo')) {
+    const ensayo = new URLSearchParams(location.search).has('ensayo');
+    if (ensayo) {
       const fake = [['Valeria Choque', 'Derecho', 9.12], ['Mateo Quispe', 'Ingeniería de Sistemas', 8.87], ['Lucía Mamani', 'Psicología', 8.41], ['Andrés Rojas', 'Contaduría Pública', 7.95]]
         .map(([nombre, carrera, final], i) => ({ id: 'demo' + i, nombre, carrera, final, puesto: i + 1, tieneFoto: false, presentacion: i === 0 ? 'Reina del Altiplano' : '' }));
       const demo = { activa: true, categoria: 'sombrero', finalistas: fake, paso: 0, iniciada: 'ensayo' };
@@ -529,38 +595,52 @@
       });
       window.__ensayo = (k) => { demo.paso = k; aplicarCeremonia({ ...demo }); };
     } else if (db) {
-      onSnapshot(doc(db, 'config', 'ceremonia'), (s) => { const c = s.exists() ? s.data() : null; precargar(c); aplicarCeremonia(c); });
+      let solicitud = 0, reintentarVista;
+      escucharDatos(doc(db, 'config', 'ceremoniaEstado'), 'ceremonia', (s) => {
+        const estado = s.data(), actual = ++solicitud;
+        clearTimeout(reintentarVista);
+        if (!estado?.activa || estado.oficial !== true) { aplicarCeremonia(null); return; }
+        const cargar = async () => {
+          try {
+            const vista = await getDocFromServer(doc(db, 'ceremoniaVistas', `${estado.id}_${estado.paso}`));
+            if (actual !== solicitud) return;
+            if (!vista.exists()) throw new Error('Vista aún no disponible.');
+            aviso(null);
+            const c = { ...vista.data(), ...estado };
+            precargar(c);
+            aplicarCeremonia(c);
+          } catch (e) {
+            if (actual !== solicitud) return;
+            aviso('Vista de premiación no disponible. Reintentando…');
+            reintentarVista = setTimeout(cargar, 3000);
+          }
+        };
+        void cargar();
+      }, { soloServidor: true });
     }
 
     const pintarTodo = () => { pintarEscena(); if (evento.fase === 'ganadores') pintarPodio(); };
 
-    // =============================================================
-    //  PASARELA AUTOMÁTICA + MÚSICA
-    //  La pantalla gigante es el ÚNICO equipo que reproduce las pistas.
-    //  Dos canales de audio: la pista anterior se apaga suave mientras
-    //  entra la nueva (sin cortes ni choques).
-    //  Para leer las pistas, esta computadora debe tener sesión de admin.
-    // =============================================================
-    let pas = null, pasRecibido = 0;
-    const crearCanal = () => { const el = new Audio(); el.preload = 'auto'; return { el, t: null }; };
-    const canales = [crearCanal(), crearCanal()];
-    let activo = 0, musicaPid = null, fundidoFinal = false;
-    window.__musica = { canales, get activo() { return activo; } }; // diagnóstico (consola)
+    // Pasarela y preparación de medios en el equipo de proyección.
+    let pas = null, pasRecibido = 0, puedeSonar = false, inscripciones = [];
+    let identificando = !!db && !ensayo;
+    const tokenAudio = idAleatorio();
+    const participanteEnEscena = () => {
+      if (pas?.id && evento.escenaPasarela === pas.id && (!pas.activa || evento.enEscena === null)) return null;
+      return pas?.activa ? pas.orden[pas.indice] : evento.enEscena;
+    };
+    const pasEsDe = (p) => pas?.activa && pas.orden?.[pas.indice] === p?.id;
+    const pistaClave = (p) => JSON.stringify([p.id, versionPista(p)]);
+    const confirmados = () => participantesElegibles(inscripciones, participantes);
+    const pistasConfirmadas = () => confirmados().filter((p) => p.tienePista);
+    let locales = new Map(), progreso = new Map(), preparando = false, descargando = Promise.resolve();
+    let errorAlmacen = false;
+    const dialogo = $('#medios');
+    const reproducir = new Audio();
+    reproducir.preload = 'auto';
+    let conectado = false, pistaActual = null, temporizador, vencimiento, hasta = 0;
+    let solicitarAudio = false, renovacion = null, cambiandoAudio = false;
 
-    function fundir(c, objetivo, ms, alTerminar) {
-      clearInterval(c.t);
-      const ini = c.el.volume, pasos = 20; let k = 0;
-      c.t = setInterval(() => {
-        k++; c.el.volume = Math.max(0, Math.min(1, ini + (objetivo - ini) * (k / pasos)));
-        if (k >= pasos) { clearInterval(c.t); alTerminar?.(); }
-      }, ms / pasos);
-    }
-    function apagarMusica() {
-      if (!musicaPid) return;
-      musicaPid = null;
-      const c = canales[activo];
-      fundir(c, 0, 700, () => c.el.pause());
-    }
     function aviso(txt) {
       let el = document.getElementById('avisoPantalla');
       if (!txt) { el?.remove(); return; }
@@ -571,121 +651,355 @@
       }
       el.textContent = txt;
     }
-    const pasEsDe = (p) => pas?.activa && pas.orden?.[pas.indice] === p?.id;
 
-    async function sonarPara(p) {
-      if (musicaPid === p.id) return;
-      apagarMusica();
-      musicaPid = p.id; fundidoFinal = false;
+    function pintarMedios() {
+      if (!dialogo.open) return;
+      const lista = pistasConfirmadas();
+      const listas = lista.filter((p) => locales.get(p.id) === versionPista(p)).length;
+      const sinPista = confirmados().length - lista.length;
+      $('#mediosResumen').textContent = `${listas} de ${lista.length} preparadas`;
+      $('#mediosSinPista').textContent = sinPista ? `${sinPista} participantes confirmados sin pista publicada.` : '';
+      $('#mediosPreparar').disabled = preparando;
+      $('#mediosLista').replaceChildren(...lista.map((p) => {
+        const li = document.createElement('li');
+        li.textContent = `${p.nombre} · ${locales.get(p.id) === versionPista(p)
+          ? 'Preparada' : progreso.get(pistaClave(p)) || 'Pendiente'}`;
+        return li;
+      }));
+    }
+
+    async function revisarMedios() {
       try {
-        const r = await descargarPista(p.id);
-        if (musicaPid !== p.id) return;                  // ya cambió el participante
-        activo ^= 1;                                     // canal libre
-        const c = canales[activo];
-        clearInterval(c.t);
-        c.el.src = r.url; c.el.volume = 0;
-        // si la pantalla se abrió a mitad del turno, retoma desde donde va
-        if (pasEsDe(p)) c.el.currentTime = Math.max(0, duracionPara(p, pas) - restanteDe(pas, pasRecibido));
-        if (pas?.pausada && pasEsDe(p)) return;
-        await c.el.play();
-        fundir(c, 1, 400);   // entrada rápida
-        aviso(null);
+        locales = await versionesLocales();
+        if (errorAlmacen) $('#mediosEstado').textContent = '';
+        errorAlmacen = false;
       } catch (e) {
-        if (musicaPid === p.id) musicaPid = null;
-        if (e.code === 'permission-denied') aviso('🔒 Para que suenen las pistas, inicia sesión como admin en esta computadora (login.html) y vuelve a abrir esta pantalla.');
-        else if (e.name === 'NotAllowedError') aviso('🔇 Toca “Activar sonido” (arriba a la derecha) para que suene la música.');
-        else console.error('Música:', e);
+        errorAlmacen = true;
+        locales.clear();
+        $('#mediosEstado').textContent = 'Almacenamiento local no disponible: ' + e.message;
+      }
+      pintarMedios();
+    }
+
+    function descargarEnCola(p, onProgreso, vigente = () => true) {
+      const tarea = descargando.then(() => vigente() ? descargarPistaProyeccion(p.id, versionPista(p), onProgreso) : null);
+      descargando = tarea.then(() => {}, () => {});
+      return tarea;
+    }
+
+    function verificarFormato(blob) {
+      return new Promise((resolve, reject) => {
+        const prueba = new Audio();
+        prueba.preload = 'auto';
+        const url = URL.createObjectURL(blob);
+        const terminar = (error) => {
+          clearTimeout(plazo);
+          prueba.onloadeddata = prueba.onerror = null;
+          prueba.removeAttribute('src');
+          prueba.load();
+          URL.revokeObjectURL(url);
+          if (error) reject(new Error(error));
+          else resolve();
+        };
+        const plazo = setTimeout(() => terminar('El navegador no pudo preparar el audio a tiempo.'), 5000);
+        prueba.onloadeddata = () => terminar();
+        prueba.onerror = () => terminar('Formato no reproducible o archivo dañado.');
+        prueba.src = url;
+        prueba.load();
+      });
+    }
+
+    $('#btnMedios').onclick = async () => {
+      dialogo.showModal();
+      pintarMedios();
+      await revisarMedios();
+    };
+
+    $('#mediosPreparar').onclick = async () => {
+      preparando = true;
+      pintarMedios();
+      try {
+        void navigator.storage?.persisted?.().catch(() => false).then((persistente) => {
+          if (!persistente && !$('#mediosEstado').textContent) {
+            $('#mediosEstado').textContent = 'El navegador puede liberar este almacenamiento si necesita espacio.';
+          }
+        });
+        // Comprueba IndexedDB antes de solicitar los archivos. Al llegar a la
+        // cuota, las pistas ya confirmadas permanecen guardadas.
+        locales = await versionesLocales();
+        for (const p of pistasConfirmadas()) {
+          const version = versionPista(p), clave = pistaClave(p);
+          if (locales.get(p.id) === version) continue;
+          try {
+            progreso.set(clave, 'Descargando 0 %');
+            pintarMedios();
+            const pista = await descargarEnCola(p, (fraccion) => {
+              progreso.set(clave, `Descargando ${Math.round(fraccion * 100)} %`);
+              pintarMedios();
+            });
+            await verificarFormato(pista.blob);
+            await guardarPistaLocal(p.id, version, pista);
+            locales.set(p.id, version);
+            progreso.delete(clave);
+          } catch (e) {
+            progreso.set(clave, 'Fallida · ' + (e.name === 'QuotaExceededError' ? 'espacio insuficiente' : e.message));
+            if (e.name === 'QuotaExceededError') break;
+          }
+          pintarMedios();
+        }
+      } catch (e) {
+        $('#mediosEstado').textContent = 'No se pudo abrir el almacenamiento local: ' + e.message;
+      } finally {
+        preparando = false;
+        pintarMedios();
+        if (solicitarAudio) void confirmarSalida();
+      }
+    };
+
+    function listasParaPublicar() {
+      return Object.fromEntries(pistasConfirmadas().filter((p) => locales.get(p.id) === versionPista(p))
+        .map((p) => [p.id, versionPista(p)]));
+    }
+
+    function desactivarSalida() {
+      hasta = 0;
+      clearTimeout(vencimiento);
+      apagarMusica();
+      pararRedoble?.(); pararRedoble = null;
+      silenciarSalida();
+      pintarBotonesAudio();
+    }
+
+    async function confirmarSalida() {
+      if (!solicitarAudio || renovacion) return renovacion;
+      renovacion = (async () => {
+        try {
+          await revisarMedios();
+          if (!solicitarAudio) return;
+          const limite = await renovarAudio(db, tokenAudio, listasParaPublicar());
+          if (!solicitarAudio) return;
+          if (limite <= performance.now()) throw new Error('La conexión tardó demasiado en confirmar el sonido.');
+          if (!hasta) aviso(null);
+          hasta = limite;
+          habilitarSalida(hasta);
+          clearTimeout(vencimiento);
+          vencimiento = setTimeout(() => {
+            desactivarSalida();
+            aviso('Sonido en pausa. Esperando autorización de Firestore.');
+          }, hasta - performance.now());
+          pintarBotonesAudio();
+          sincronizarMusica();
+        } catch (e) {
+          if (!hasta) {
+            pintarBotonesAudio();
+            if (e.code === 'audio-ocupado') {
+              solicitarAudio = false;
+              aviso(e.message + ' Si acabas de recargar, vuelve a intentarlo en 15 segundos.');
+            } else aviso(e.message);
+          }
+        }
+      })();
+      try { await renovacion; }
+      finally { renovacion = null; pintarBotonesAudio(); }
+    }
+
+    async function apagarSalida() {
+      if (cambiandoAudio) return;
+      cambiandoAudio = true;
+      solicitarAudio = false;
+      desactivarSalida();
+      try {
+        await renovacion;
+        if (navigator.onLine) await soltarAudio(db, tokenAudio);
+      } catch { /* el permiso vence en el servidor */ }
+      finally { cambiandoAudio = false; }
+    }
+    setInterval(() => { if (navigator.onLine && solicitarAudio) void confirmarSalida(); }, 4000);
+
+    function apagarMusica() {
+      clearTimeout(temporizador);
+      if (!pistaActual) return;
+      reproducir.pause();
+      reproducir.oncanplay = reproducir.onerror = null;
+      reproducir.removeAttribute('src');
+      reproducir.load();
+      if (pistaActual.url) URL.revokeObjectURL(pistaActual.url);
+      pistaActual = null;
+    }
+
+    function programarMusica() {
+      clearTimeout(temporizador);
+      const pista = pistaActual;
+      if (!pista?.url || !audioActivo()) return;
+      const turno = pista.turno ? pas : null;
+      if (turno && !relojCalibrado()) return;
+      if (turno?.pausada) { reproducir.pause(); return; }
+      if (turno && restanteDe(turno, pasRecibido) <= 0) { reproducir.pause(); return; }
+      const inicio = turno ? inicioDe(turno, pasRecibido) : 0;
+      const espera = inicio - ahoraServidor();
+      if (espera > 0) {
+        reproducir.pause();
+        temporizador = setTimeout(programarMusica, Math.ceil(espera));
+        return;
+      }
+      if (reproducir.readyState < 2 || pista.iniciando || pista.reproducida) return;
+      const posicion = turno ? posicionDe(turno, pasRecibido) : 0;
+      if (posicion >= reproducir.duration) return;
+      pista.iniciando = true;
+      if (Math.abs(reproducir.currentTime - posicion) > 0.05) reproducir.currentTime = posicion;
+      const intento = pista.segmento;
+      reproducir.play().then(() => {
+        if (pistaActual === pista && intento === pista.segmento) pista.reproducida = true;
+      }).catch((e) => {
+        if (pistaActual === pista && e.name !== 'AbortError') aviso('Audio: ' + e.message);
+      }).finally(() => {
+        pista.iniciando = false;
+        if (pistaActual === pista && !pista.reproducida && pista.segmento !== intento) programarMusica();
+      });
+    }
+
+    async function cargarMusica(p, pista) {
+      try {
+        const version = versionPista(p);
+        let archivo = await pistaLocal(p.id, version).catch(() => null);
+        if (pistaActual !== pista || !audioActivo()) return;
+        if (!archivo) {
+          if (locales.get(p.id) === version) locales.delete(p.id);
+          aviso('La pista no está en el equipo. Descargando desde Firestore…');
+          archivo = await descargarEnCola(p, undefined, () => pistaActual === pista && audioActivo());
+        }
+        if (!archivo || pistaActual !== pista || !audioActivo()) return;
+        pista.url = URL.createObjectURL(archivo.blob);
+        reproducir.onerror = () => aviso('No se pudo leer el formato de la pista.');
+        reproducir.oncanplay = programarMusica;
+        reproducir.src = pista.url;
+        aviso(null);
+        programarMusica();
+      } catch (e) {
+        if (pistaActual === pista) {
+          pista.fallida = true;
+          aviso('Pista no disponible: ' + e.message);
+        }
       }
     }
 
-    /**
-     * Precarga: apenas hay pasarela (o alguien en escena), baja en segundo plano
-     * las pistas del actual, el siguiente y luego el resto de la categoría.
-     * Así, cuando cada participante entra, su música ya está lista.
-     */
-    let ultimaPrecarga = '';
-    function precargarMusica() {
-      if (!db || evento.musicaEnPantalla === false) return;
-      const conPista = (id) => participantes.find((x) => x.id === id)?.tienePista;
-      let ids = [];
-      if (pas?.activa && pas.orden) ids = [...pas.orden.slice(pas.indice), ...pas.orden.slice(0, pas.indice)];
-      if (evento.enEscena) ids = [evento.enEscena, ...ids.filter((x) => x !== evento.enEscena)];
-      ids = ids.filter(conPista);
-      const clave = ids.join(',');
-      if (!ids.length || clave === ultimaPrecarga) return;
-      ultimaPrecarga = clave;
-      precargarPistas(ids);
-    }
-
-    /** Decide qué debe sonar ahora según escena, pasarela, votación y ceremonia. */
     function sincronizarMusica() {
-      if (!db) return;
-      precargarMusica();
-      const enCeremonia = !$('#cer').classList.contains('hidden');
-      const p = !votacion.categoria && !enCeremonia ? participantes.find((x) => x.id === evento.enEscena) : null;
-      if (!p || !p.tienePista || evento.musicaEnPantalla === false) { apagarMusica(); return; }
-      if (musicaPid !== p.id) { sonarPara(p); return; }
-      const c = canales[activo];
-      if (pasEsDe(p) && pas.pausada) { if (!c.el.paused) c.el.pause(); }
-      else if (c.el.paused && !c.el.ended && c.el.src && !fundidoFinal) c.el.play().catch(() => {});
+      const p = audioActivo() && !votacion.categoria && $('#cer').classList.contains('hidden')
+        && evento.musicaEnPantalla !== false && participantes.find((x) => x.id === participanteEnEscena());
+      if (!p?.tienePista) { apagarMusica(); return; }
+      const turno = pasEsDe(p);
+      const clave = JSON.stringify([pistaClave(p), turno ? pas.id : null, turno ? pas.indice : null]);
+      const segmento = turno ? JSON.stringify([inicioDe(pas, pasRecibido), pas.pausada, pas.reinicio]) : null;
+      if (pistaActual?.clave !== clave) {
+        apagarMusica();
+        const pista = pistaActual = { clave, turno, segmento };
+        void cargarMusica(p, pista);
+        return;
+      }
+      if (pistaActual.segmento !== segmento) {
+        reproducir.pause();
+        pistaActual.reproducida = false;
+        pistaActual.segmento = segmento;
+      }
+      programarMusica();
     }
 
-    // Reloj de la pasarela en pantalla + fundido al final del turno
-    // (solo cambia el texto y el ancho de la barra: la pantalla no se mueve)
     function actualizarReloj() {
-      const p = participantes.find((x) => x.id === evento.enEscena);
+      const p = participantes.find((x) => x.id === participanteEnEscena());
       const box = $('#pasInfo');
       if (!box) return;
-      if (!pasEsDe(p)) { box.classList.add('invisible'); return; }
+      if (!pasEsDe(p) || identificando || (puedeSonar && !relojCalibrado())) { box.classList.add('invisible'); return; }
       box.classList.remove('invisible');
-      const r = restanteDe(pas, pasRecibido), total = duracionPara(p, pas) || 1;
+      const r = restanteDe(pas, pasRecibido), total = Number(pas.duracionActual) || duracionPara(p, pas) || 1;
       $('#pasEtiqueta').textContent = pas.pausada ? 'En pausa' : 'Tiempo';
       const reloj = $('#pasReloj');
       reloj.textContent = fmtReloj(r);
       reloj.className = `font-display tv-reloj ${pas.pausada ? 'text-amber-300' : r <= 10 ? 'text-neonr' : 'text-oro'}`;
-      $('#pasBarra').style.width = `${Math.min(100, (1 - r / total) * 100)}%`;
-      // apagar la música 3 s antes de que termine el turno
-      if (r <= 3 && !pas.pausada && musicaPid === p.id && !fundidoFinal) {
-        fundidoFinal = true;
-        const c = canales[activo];
-        fundir(c, 0, Math.max(500, r * 1000), () => c.el.pause());
+      $('#pasBarra').style.width = `${Math.max(0, Math.min(100, (1 - r / total) * 100))}%`;
+      if (r <= 0 && pistaActual?.turno && !reproducir.paused) {
+        reproducir.pause();
+        pistaActual.reproducida = false;
       }
     }
-    setInterval(actualizarReloj, 250);
+    setInterval(actualizarReloj, 100);
+    addEventListener('online', () => {
+      if (pistaActual?.fallida) apagarMusica();
+      if (puedeSonar) void actualizarHora();
+      sincronizarMusica();
+      if (solicitarAudio) void confirmarSalida();
+    });
+    addEventListener('pagehide', () => { if (puedeSonar) void apagarSalida(); });
+    async function actualizarHora() {
+      try { await calibrarReloj(db, tokenAudio); sincronizarMusica(); }
+      catch (e) { console.warn('Hora de Firestore', e); }
+    }
 
     // ---------- Tiempo real ----------
-    let faseAnterior = null;
-    escucharEvento((ev) => {
+    let faseAnterior = null, dejarPodio = null;
+    if (!ensayo) escucharEvento((ev) => {
       evento = ev;
       pintarEscena();
-      if (ev.fase !== faseAnterior) { faseAnterior = ev.fase; pintarPodio(true); }
+      if (ev.fase !== faseAnterior) {
+        faseAnterior = ev.fase;
+        dejarPodio?.();
+        podioPublicado = {};
+        pintarPodio(true);
+        if (db && ev.fase === 'ganadores') {
+          dejarPodio = onSnapshot(doc(db, 'config', 'ranking'), (s) => {
+            podioPublicado = s.data()?.oficial === true ? s.data().porCategoria : {};
+            pintarPodio();
+          }, console.error);
+        }
+      }
       sincronizarMusica();
     });
-    if (db) {
-      onSnapshot(collection(db, 'participantes'), (s) => { participantes = s.docs.map((d) => ({ id: d.id, ...d.data() })); pintarTodo(); sincronizarMusica(); });
-      onSnapshot(doc(db, 'config', 'pasarela'), (s) => { pas = s.exists() ? s.data() : null; pasRecibido = Date.now(); pintarEscena(); sincronizarMusica(); motor?.programar(pas, pasRecibido); });
+    if (db && !ensayo) {
+      let dejarCatalogo = onSnapshot(doc(db, 'config', 'catalogo'), (s) => {
+        participantes = s.data()?.participantes || [];
+        pintarTodo();
+      }, console.error);
+      escucharDatos(doc(db, 'config', 'ingreso'), 'orden de ingreso', (s) => {
+        ingreso = s.data() || null; pintarEscena();
+      });
+      onSnapshot(doc(db, 'config', 'conteoVotos'), (s) => {
+        conteo = s.data() || {}; actualizarContador();
+      }, console.error);
+      escucharDatos(doc(db, 'config', 'pasarela'), 'pasarela', (s) => {
+        pas = s.data() || null;
+        pasRecibido = ahoraServidor();
+        pintarEscena(); sincronizarMusica(); motor?.programar(pas, pasRecibido);
+      }, { soloServidor: true });
 
       // ---- La pantalla también maneja la pasarela (si esta computadora tiene sesión de admin) ----
       // Así basta con tocar "Iniciar" en el panel (incluso desde un celular) y cerrarlo:
       // la pantalla cambia de participante, reproduce la música y, al final, abre la votación.
-      let motor = null, confirmadas = new Set();
+      let motor = null;
       usuarioActual().then(async (u) => {
-        if (!u || u.isAnonymous) { aviso('🔒 Inicia sesión como admin en esta computadora (login.html) para que la pantalla sea automática y suene la música.'); return; }
+        if (!u || u.isAnonymous) { identificando = false; aviso('🔒 Inicia sesión como admin en esta computadora (login.html) para que la pantalla sea automática y suene la música.'); return; }
         const perfil = await perfilDe(u.uid).catch(() => null);
+        identificando = false;
         if (perfil?.rol !== 'admin') return;
-        onSnapshot(query(collection(db, 'inscripciones'), where('estado', '==', 'confirmado')),
-          (s) => { confirmadas = new Set(s.docs.map((d) => d.id)); });
+        puedeSonar = true;
+        $('#btnMedios').classList.remove('hidden');
+        void actualizarHora();
+        setInterval(() => { if (navigator.onLine) void actualizarHora(); }, 60000);
+        dejarCatalogo();
+        escucharDatos(collection(db, 'participantes'), 'participantes de proyección', (s) => {
+          participantes = s.docs.map((d) => ({ ...d.data(), id: d.id }));
+          pintarTodo(); pintarMedios(); sincronizarMusica();
+        }, { soloServidor: true });
+        escucharDatos(collection(db, 'inscripciones'), 'inscripciones de proyección', (s) => {
+          inscripciones = s.docs.map((d) => ({ ...d.data(), id: d.id }));
+          pintarMedios();
+        }, { soloServidor: true });
+        publicarConteoVotos(db, () => votacion, (c) => { conteoLocal = c; actualizarContador(); });
         motor = crearMotor({
           db, obtenerParticipante: (id) => participantes.find((p) => p.id === id),
-          alTerminar: async (d) => {
-            if (d.abrirVotacionAlFinal) await abrirVotacionCategoria(db, d.categoria, participantes, confirmadas).catch((e) => console.error(e));
-          },
+          error: (e, voto) => aviso((voto ? 'Votación automática pendiente: ' : 'Pasarela: ') + (e.message || 'reintentando')),
         });
         motor.programar(pas, pasRecibido);
         $('#modoAuto').classList.remove('hidden');
       });
-      onSnapshot(collection(db, 'calificaciones'), (s) => { calificaciones = s.docs.map((d) => d.data()); pintarTodo(); });
-      onSnapshot(collection(db, 'votosCategoria'), (s) => { votos = s.docs.map((d) => d.data()); pintarTodo(); });
       escucharVotacion((v) => { votacion = v; pintarEscena(); sincronizarMusica(); });
     } else pintarTodo();
   </script>

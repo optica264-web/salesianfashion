@@ -11,9 +11,10 @@ rules_version = '2';
 //   inscripciones/{carrera}  1 documento por carrera (ID = carrera)
 //   participantes/{carrera_categoria_slot}  máx. 2 por categoría
 //   calificaciones/{participante_jurado}    1 por jurado
-//   votos/{participante_uid}                1 por dispositivo
+//   votosCategoria/{categoria_uid}         1 por UID y categoría
 //   fotos/{participanteId}                  foto comprimida del participante
-//   config/ceremonia                        estado de la premiación en vivo
+//   config/ceremoniaEstado / ceremoniaVistas  control y vistas de premiación
+//   config/ingreso           orden de ingreso en 2 ciclos (solo admin escribe)
 // =============================================================
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -30,21 +31,251 @@ service cloud.firestore {
     function evento() { return get(cfgPath()).data; }
     function inscripcionesAbiertas() { return !exists(cfgPath()) || evento().get('inscripcionesAbiertas', true) == true; }
 
-    // Inscripción de una carrera tal como queda DESPUÉS de la escritura (sirve en lotes/transacciones)
-    function inscDe(carreraId) { return getAfter(/databases/$(database)/documents/inscripciones/$(carreraId)).data; }
-    // El admin puede cerrar la edición desde su panel (config/evento.edicionAbierta = false)
+    function inscPath(id) { return /databases/$(database)/documents/inscripciones/$(id); }
+    function perfil() { return get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data; }
+    function asignado(carrera) { return perfil().get('carrera', '') in ['', carrera]; }
+    function esTitular(d) {
+      return esEncargado() && d.uid == request.auth.uid
+        && (perfil().get('carrera', '') == '' || perfil().carrera == d.carrera);
+    }
     function edicionAbierta() { return !exists(cfgPath()) || evento().get('edicionAbierta', true) == true; }
-    // Dueño de la carrera y la inscripción aún editable (pendiente, o confirmada con edición abierta)
-    function esDuenoEditable(carreraId) {
-      return logueado() && inscDe(carreraId).uid == request.auth.uid
-        && (inscDe(carreraId).estado == 'pendiente' || (inscDe(carreraId).estado == 'confirmado' && edicionAbierta()));
+    function esDuenoEditable(id) {
+      let d = getAfter(inscPath(id)).data;
+      return esTitular(d) && (d.estado == 'pendiente' || d.estado == 'confirmado')
+        && (edicionAbierta() || (inscripcionesAbiertas() && d.estado == 'pendiente'
+          && (!exists(inscPath(id)) || get(inscPath(id)).data.estado == 'rechazado')));
+    }
+    function texto(v, min, max) { return v is string && v.size() >= min && v.size() <= max; }
+    function enlace(v) { return texto(v, 0, 2048) && (v == '' || v.matches('https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?([/?#][^ ]*)?')); }
+    function cat(v) { return v in ['sombrero', 'cosplay', 'tribus']; }
+    function votacionPath() { return /databases/$(database)/documents/config/votacion; }
+    function votacionCerrada(categoria) {
+      return !exists(votacionPath()) || get(votacionPath()).data.get('categoria', null) != categoria;
     }
 
-    // ---------- Configuración del evento ----------
+    function padronFijado() { return exists(cfgPath()) && evento().get('padronFijado', false); }
+    function sellado() { return exists(cfgPath()) && evento().get('resultadosCerrados', false); }
+    function votoCerrado() {
+      return !exists(votacionPath()) || get(votacionPath()).data.get('categoria', null) == null;
+    }
+    function participantePath(id) { return /databases/$(database)/documents/participantes/$(id); }
+    function cupo(d) { return d.categoria + '_' + string(d.slot); }
+    function activo(id, d, insc) {
+      return insc.get('cupos', {}).get(cupo(d), '') == id
+        || (!('cupos' in insc) && id == d.carreraId + '_' + cupo(d));
+    }
+    function elegible(id, d) {
+      let insc = get(inscPath(d.carreraId)).data;
+      return insc.estado == 'confirmado' && activo(id, d, insc);
+    }
+    function cupoValido(nuevos, anteriores, k, carreraId) {
+      let pid = nuevos.get(k, '');
+      return !(k in nuevos) || (pid is string && pid != '' && (pid == anteriores.get(k, '')
+        || (pid.matches(carreraId + '_' + k + '_[a-f0-9]{32}')
+          && getAfter(participantePath(pid)).data.creado == request.time)));
+    }
+    function cuposValidos(nuevos, anteriores, id, total) {
+      return nuevos is map && nuevos.size() == total && total >= 1 && total <= 6
+        && nuevos.keys().hasOnly(['sombrero_1','sombrero_2','cosplay_1','cosplay_2','tribus_1','tribus_2'])
+        && cupoValido(nuevos, anteriores, 'sombrero_1', id)
+        && cupoValido(nuevos, anteriores, 'sombrero_2', id)
+        && cupoValido(nuevos, anteriores, 'cosplay_1', id)
+        && cupoValido(nuevos, anteriores, 'cosplay_2', id)
+        && cupoValido(nuevos, anteriores, 'tribus_1', id)
+        && cupoValido(nuevos, anteriores, 'tribus_2', id);
+    }
+    function cuposAnteriores(d, id) {
+      return d.get('cupos', {
+        'sombrero_1': id + '_sombrero_1', 'sombrero_2': id + '_sombrero_2',
+        'cosplay_1': id + '_cosplay_1', 'cosplay_2': id + '_cosplay_2',
+        'tribus_1': id + '_tribus_1', 'tribus_2': id + '_tribus_2'
+      });
+    }
+    function ceremoniaPath() { return /databases/$(database)/documents/config/ceremoniaEstado; }
+    function sinCeremoniaPendiente() {
+      return !exists(ceremoniaPath()) || !controlCeremonia().get('oficial', false)
+        || !controlCeremonia().activa;
+    }
+    function competenciaValida(a, b) {
+      return b.get('pesoJurado', 0.7) is number && b.get('pesoJurado', 0.7) >= 0 && b.get('pesoJurado', 0.7) <= 1
+        && (a.get('fase', 'gala') == b.get('fase', 'gala') || b.get('fase', 'gala') != 'ganadores'
+          || (oficialExiste() && sinCeremoniaPendiente()))
+        && (!a.get('padronFijado', false) || b.get('padronFijado', false))
+        && (a.get('enEscena', null) == b.get('enEscena', null)
+          || b.get('enEscena', null) == null || b.get('padronFijado', false))
+        && (!a.get('resultadosCerrados', false) || (
+          b.get('resultadosCerrados', false) && b.get('juradoBloqueado', false)
+          && b.get('pesoJurado', 0.7) == a.get('pesoJurado', 0.7)))
+        && (a.get('resultadosCerrados', false) || !b.get('resultadosCerrados', false)
+          || (votoCerrado() && b.get('juradoBloqueado', false) && b.get('padronFijado', false)));
+    }
+    function pasarelaPath() { return /databases/$(database)/documents/config/pasarela; }
+    function escenaCoherente(escena) {
+      // getAfter() de un documento inexistente produce error: se comprueba antes con existsAfter().
+      return !existsAfter(pasarelaPath()) || !getAfter(pasarelaPath()).data.activa
+        || escena == getAfter(pasarelaPath()).data.orden[getAfter(pasarelaPath()).data.indice];
+    }
+    match /config/pasarela {
+      allow create, update: if esAdmin() && (!request.resource.data.activa
+        || getAfter(cfgPath()).data.enEscena == request.resource.data.orden[request.resource.data.indice]);
+    }
+    match /config/evento {
+      allow create, update: if esAdmin()
+        && competenciaValida(resource == null ? {} : resource.data, request.resource.data)
+        && escenaCoherente(request.resource.data.get('enEscena', null));
+    }
+    match /config/votacion {
+      allow create, update: if esAdmin() && (request.resource.data.categoria == null
+        || (!getAfter(cfgPath()).data.get('resultadosCerrados', false) && getAfter(cfgPath()).data.get('padronFijado', false)
+          && cat(request.resource.data.categoria)
+          && texto(request.resource.data.ronda, 36, 36)
+          && (resource == null || resource.data.get('ronda', '') != request.resource.data.ronda)));
+    }
+    match /config/conteoVotos {
+      allow create, update: if esAdmin()
+        && request.resource.data.keys().hasOnly(['categoria', 'ronda', 'total'])
+        && request.resource.data.total is int && request.resource.data.total >= 0
+        && cat(request.resource.data.categoria)
+        && request.resource.data.categoria == get(votacionPath()).data.categoria
+        && request.resource.data.ronda == get(votacionPath()).data.ronda
+        && (resource == null || resource.data.get('ronda', null) != request.resource.data.ronda
+          || resource.data.total <= request.resource.data.total);
+    }
+    match /config/resultadosOficiales {
+      allow create: if esAdmin() && sellado() && votoCerrado()
+        && request.resource.data.creado == request.time;
+    }
+    function oficialPath() { return /databases/$(database)/documents/config/resultadosOficiales; }
+    function oficialExiste() { return exists(oficialPath()); }
+    match /config/ranking {
+      allow create, update: if esAdmin() && oficialExiste()
+        && request.resource.data.get('oficial', false) == true
+        && request.resource.data.keys().hasOnly(['oficial', 'porCategoria'])
+        && request.resource.data.porCategoria == get(oficialPath()).data.podio;
+    }
+
+    match /relojesProyeccion/{id} {
+      allow get: if esAdmin();
+      allow create, update: if esAdmin()
+        && request.resource.data.keys().hasOnly(['hora'])
+        && request.resource.data.hora == request.time;
+    }
+    match /config/audioProyeccion {
+      allow create, update: if esAdmin()
+        && request.resource.data.keys().hasOnly(['token', 'hora', 'listas'])
+        && texto(request.resource.data.token, 36, 36)
+        && request.resource.data.listas is map
+        && request.resource.data.hora == request.time
+        && (resource == null || resource.data.token == request.resource.data.token
+          || resource.data.hora + duration.value(15, 's') <= request.time);
+      allow delete: if esAdmin();
+    }
+
+    // ---------- Orden de ingreso: 2 ciclos × 3 categorías × carreras ----------
+    // turnos: plan fijo; indice: próximo turno; ingresados/omitidos: pids registrados una sola vez.
+    function avanceValido(a, d) {
+      let pid = a.turnos[a.indice].pid;
+      return a.indice < a.turnos.size() && pid != null
+        && d.historial.size() == a.historial.size() + 1 && d.indice > a.indice
+        && d.historial[d.historial.size() - 1].pid == pid
+        && d.historial[d.historial.size() - 1].i == a.indice
+        && ((d.ingresados == a.ingresados.concat([pid]) && d.omitidos == a.omitidos
+              && getAfter(cfgPath()).data.get('enEscena', null) == pid)
+          || (d.omitidos == a.omitidos.concat([pid]) && d.ingresados == a.ingresados));
+    }
+    function deshacerValido(a, d) {
+      let h = a.historial[a.historial.size() - 1];
+      return a.historial.size() >= 1 && d.historial.size() == a.historial.size() - 1
+        && d.indice == h.i
+        && (d.ingresados.size() + d.omitidos.size()) == (a.ingresados.size() + a.omitidos.size() - 1)
+        && !d.ingresados.hasAny([h.pid]) && !d.omitidos.hasAny([h.pid]);
+    }
+    function ingresoValido(d, a) {
+      return d.keys().hasOnly(['id', 'estado', 'turnos', 'indice', 'ingresados', 'omitidos', 'historial', 'revision', 'iniciado', 'actualizado'])
+        && texto(d.id, 36, 36) && d.estado in ['en-curso', 'finalizado']
+        && d.turnos is list && d.turnos.size() >= 1 && d.turnos.size() <= 60
+        && d.indice is int && d.indice >= 0 && d.indice <= d.turnos.size()
+        && ((d.estado == 'finalizado') == (d.indice == d.turnos.size()))
+        && d.ingresados is list && d.omitidos is list && d.historial is list
+        && d.ingresados.toSet().size() == d.ingresados.size()
+        && d.omitidos.toSet().size() == d.omitidos.size()
+        && !d.ingresados.toSet().hasAny(d.omitidos)
+        && d.historial.size() == d.ingresados.size() + d.omitidos.size()
+        && d.revision is int && d.actualizado == request.time
+        && getAfter(cfgPath()).data.get('padronFijado', false) == true
+        && !getAfter(cfgPath()).data.get('resultadosCerrados', false)
+        && ((a != null && a.id == d.id
+              && d.turnos == a.turnos && d.iniciado == a.iniciado && d.revision == a.revision + 1
+              && (avanceValido(a, d) || deshacerValido(a, d)))
+          || ((a == null || a.id != d.id) && d.revision == 0 && d.historial.size() == 0
+              && d.iniciado == request.time));
+    }
+    match /config/ingreso {
+      allow create, update: if esAdmin()
+        && ingresoValido(request.resource.data, resource == null ? null : resource.data);
+    }
+
     match /config/{id} {
-      allow read: if true;
-      // config/ceremonia (premiación): la pueden controlar admin y jurados
-      allow write: if esAdmin() || (id == 'ceremonia' && esJurado());
+      allow get: if esAdmin()
+        || id in ['evento', 'pasarela', 'votacion', 'catalogo', 'conteoVotos', 'ceremoniaEstado', 'ingreso']
+        || (id == 'ranking' && evento().fase == 'ganadores' && resource.data.get('oficial', false) == true)
+        || (id == 'ocupacion' && esEncargado());
+      allow list: if esAdmin();
+      allow write: if esAdmin()
+        && !(id in ['ceremonia', 'evento', 'votacion', 'resultadosOficiales', 'ranking', 'ceremoniaEstado', 'ceremoniaPlan', 'conteoVotos', 'pasarela', 'audioProyeccion', 'ingreso']);
+    }
+
+    function controlCeremonia() {
+      return get(ceremoniaPath()).data;
+    }
+    function marcaPremiada(antes, despues) {
+      let previo = antes.get('premiadas', []);
+      let nuevo = despues.get('premiadas', []);
+      return nuevo == previo || (despues.paso == antes.get('ganador', -2)
+        && despues.paso == antes.paso + 1 && !(antes.categoria in previo)
+        && nuevo == previo.concat([antes.categoria]));
+    }
+    function planPath() { return /databases/$(database)/documents/config/ceremoniaPlan; }
+    function filaOficial(f, lista, i) {
+      return f.size() <= i || (lista.size() > i && f[i] == lista[i] && f[i].puesto != null && !f[i].empate);
+    }
+    function planValido(d) {
+      let f = d.finalistas;
+      let lista = get(oficialPath()).data.porCategoria[d.categoria];
+      return cat(d.categoria) && texto(d.id, 36, 36) && f.size() >= 1 && f.size() <= 4
+        && filaOficial(f, lista, 0) && filaOficial(f, lista, 1)
+        && filaOficial(f, lista, 2) && filaOficial(f, lista, 3);
+    }
+    match /config/ceremoniaPlan {
+      allow create, update: if esAdmin() && oficialExiste() && sellado() && planValido(request.resource.data);
+    }
+    function estadoOficial(d) {
+      let plan = getAfter(planPath()).data;
+      return evento().fase != 'ganadores' && d.get('oficial', false) && d.id == plan.id && d.categoria == plan.categoria
+        && d.cantidad == plan.finalistas.size() && d.paso is int && d.paso >= -1 && d.paso <= d.ultimo;
+    }
+    match /config/ceremoniaEstado {
+      allow create, update: if esAdmin() && oficialExiste() && sellado() && estadoOficial(request.resource.data);
+      allow update: if esJurado() && evento().fase != 'ganadores' && resource.data.get('oficial', false) && oficialExiste() && sellado()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paso', 'activa', 'premiadas'])
+        && marcaPremiada(resource.data, request.resource.data)
+        && (
+          (resource.data.activa == false && resource.data.paso == -1
+            && request.resource.data.activa == true && request.resource.data.paso == 0
+            && votacionCerrada(resource.data.categoria))
+          || (resource.data.activa == true && (
+            (request.resource.data.activa == false && request.resource.data.paso == resource.data.paso)
+            || (request.resource.data.activa == true && request.resource.data.paso is int
+              && request.resource.data.paso >= 0 && request.resource.data.paso <= resource.data.ultimo
+              && request.resource.data.paso in [resource.data.paso - 1, resource.data.paso + 1])
+          ))
+        );
+    }
+    match /ceremoniaVistas/{id} {
+      allow get: if esAdmin() || (sellado() && controlCeremonia().get('oficial', false) && controlCeremonia().activa == true
+        && id == controlCeremonia().id + '_' + string(controlCeremonia().paso));
+      allow create: if esAdmin() && oficialExiste() && sellado()
+        && id.matches(getAfter(planPath()).data.id + '_[0-9]+');
     }
 
     // ---------- Usuarios ----------
@@ -58,73 +289,101 @@ service cloud.firestore {
 
     // ---------- Inscripciones (ID = carrera → una sola por carrera) ----------
     match /inscripciones/{carreraId} {
-      allow read: if true;
+      // Las consultas de encargados incluyen uid y se limitan a su carrera si está asignada.
+      allow get: if esAdmin() || (esEncargado() && (resource == null || esTitular(resource.data)));
+      allow list: if esAdmin() || esTitular(resource.data);
 
+      function camposEditables(d) {
+        return texto(d.agrupacion, 3, 80) && texto(d.delegado, 3, 80)
+          && texto(d.celular, 0, 40) && enlace(d.driveUrl) && d.aceptaReglamento == true
+          && d.totalParticipantes is int && d.totalParticipantes >= 1 && d.totalParticipantes <= 6;
+      }
       function nuevaValida() {
         let d = request.resource.data;
-        return (esEncargado() || esAdmin())
-          && inscripcionesAbiertas()
-          && d.uid == request.auth.uid
-          && d.carreraId == carreraId
-          && d.estado == 'pendiente'
-          && d.aceptaReglamento == true
+        return (esAdmin() || (esEncargado() && asignado(d.carrera)))
+          && inscripcionesAbiertas() && !padronFijado()
+          && cuposValidos(d.cupos, {}, carreraId, d.totalParticipantes)
+          && d.keys().hasOnly(['uid', 'email', 'carreraId', 'carrera', 'estado', 'codigo', 'fechaRegistro',
+            'agrupacion', 'delegado', 'celular', 'driveUrl', 'totalParticipantes', 'aceptaReglamento', 'cupos'])
+          && d.uid == request.auth.uid && d.email == request.auth.token.email
+          && d.carreraId == carreraId && d.estado == 'pendiente'
+          && texto(d.carrera, 3, 80) && carreraId.matches('[a-z0-9]+(-[a-z0-9]+)*')
+          && (!evento().get('carrerasIds', {}).keys().hasAny([carreraId]) || evento().carrerasIds[carreraId] == d.carrera)
+          && evento().get('carrerasNombres', {}).get(d.carrera, carreraId) == carreraId
           && d.codigo is string && d.codigo.matches('GALA-2026-[0-9]{4}')
-          && d.carrera is string && d.carrera.size() > 2 && d.carrera.size() <= 80
-          && d.agrupacion is string && d.agrupacion.size() > 2 && d.agrupacion.size() <= 80
-          && d.fechaRegistro == request.time;
+          && d.fechaRegistro == request.time && camposEditables(d);
       }
-
-      // create: solo si la carrera NO tiene documento (evita doble inscripción)
+      function cambioInscripcionValido(a, b) {
+        return (a.get('cupos', null) == b.get('cupos', null) && a.totalParticipantes == b.totalParticipantes
+          || (!padronFijado() && cuposValidos(b.cupos, cuposAnteriores(a, carreraId), carreraId, b.totalParticipantes)))
+          && (!padronFijado() || (a.estado == b.estado && a.carrera == b.carrera
+            && a.carreraId == b.carreraId && a.uid == b.uid));
+      }
       allow create: if nuevaValida();
-
-      allow update: if esAdmin()
-        // el dueño edita mientras está pendiente (o confirmada con la edición abierta),
-        // sin poder cambiar estado / código / dueño / carrera
-        || (logueado() && resource.data.uid == request.auth.uid
-            && (resource.data.estado == 'pendiente' || (resource.data.estado == 'confirmado' && edicionAbierta()))
-            && request.resource.data.estado == resource.data.estado
-            && request.resource.data.uid == resource.data.uid
-            && request.resource.data.codigo == resource.data.codigo
-            && request.resource.data.carrera == resource.data.carrera)
-        // una inscripción observada (rechazada) puede volver a registrarse
-        || (resource.data.estado == 'rechazado' && nuevaValida());
-
-      allow delete: if esAdmin();
+      allow update: if cambioInscripcionValido(resource.data, request.resource.data)
+        && (esAdmin() || (esTitular(resource.data) && (
+        (resource.data.estado == 'rechazado' && nuevaValida())
+        || (edicionAbierta() && resource.data.estado in ['pendiente', 'confirmado']
+          && camposEditables(request.resource.data) && request.resource.data.actualizado == request.time
+          && request.resource.data.get('editadoTrasConfirmar', false) is bool
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'agrupacion', 'delegado', 'celular', 'driveUrl', 'totalParticipantes', 'aceptaReglamento',
+            'actualizado', 'editadoTrasConfirmar', 'cupos'
+          ]))
+      )));
+      allow delete: if esAdmin() && !padronFijado();
     }
 
     // ---------- Participantes ----------
     match /participantes/{pid} {
-      allow read: if true;
+      allow get: if esAdmin() || esDuenoDe(pid.split('_')[0])
+        || (esJurado() && resource != null && elegible(pid, resource.data));
+      allow list: if esAdmin() || esDuenoDe(resource.data.carreraId);
 
       function datosValidos() {
         let d = request.resource.data;
         return d.categoria in ['sombrero', 'cosplay', 'tribus']
           && d.slot in [1, 2]                                         // 2 por categoría → máx. 6
-          && pid == d.carreraId + '_' + d.categoria + '_' + string(d.slot)
-          && d.nombre is string && d.nombre.size() > 1 && d.nombre.size() <= 80;
+          && activo(pid, d, getAfter(inscPath(d.carreraId)).data)
+          && d.carrera == getAfter(inscPath(d.carreraId)).data.carrera
+          && d.keys().hasOnly(['categoria','slot','nombre','presentacion','driveUrl','tienePista',
+            'pistaNombre','pistaDuracion','pistaVersion','carreraId','carrera','tieneFoto','fotoV','votosPublico','sumaPublico','creado'])
+          && texto(d.nombre, 2, 80) && texto(d.presentacion, 0, 80)
+          && enlace(d.driveUrl) && d.tieneFoto is bool && d.fotoV is int
+          && texto(d.get('pistaVersion', ''), 0, 36) && d.tienePista is bool && texto(d.pistaNombre, 0, 120) && d.pistaDuracion is int && d.pistaDuracion >= 0;
       }
-      allow create: if esAdmin() || (
-        esDuenoEditable(request.resource.data.carreraId) && datosValidos()
-        && request.resource.data.votosPublico == 0 && request.resource.data.sumaPublico == 0);
+      allow create: if !padronFijado() && datosValidos()
+        && pid.matches(request.resource.data.carreraId + '_' + cupo(request.resource.data) + '_[a-f0-9]{32}')
+        && (esAdmin() || esDuenoEditable(request.resource.data.carreraId))
+        && request.resource.data.creado == request.time
+        && request.resource.data.votosPublico == 0 && request.resource.data.sumaPublico == 0;
 
-      allow update: if esAdmin() || (
-        esDuenoEditable(request.resource.data.carreraId) && datosValidos()
-        && request.resource.data.carreraId == resource.data.carreraId
+      allow update: if !sellado() && datosValidos()
+        && (esAdmin() || esDuenoEditable(resource.data.carreraId))
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'nombre','presentacion','driveUrl','tienePista','pistaNombre','pistaDuracion','pistaVersion',
+          'tieneFoto','fotoV','votosPublico','sumaPublico','creado'
+        ])
+        && (resource.data.get('creado', null) == null || request.resource.data.creado == resource.data.creado)
         && request.resource.data.votosPublico == resource.data.get('votosPublico', 0)
-        && request.resource.data.sumaPublico == resource.data.get('sumaPublico', 0));
-
-      allow delete: if esAdmin() || esDuenoEditable(resource.data.carreraId);
+        && request.resource.data.sumaPublico == resource.data.get('sumaPublico', 0)
+        && (!padronFijado() || request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['presentacion','driveUrl','tienePista','pistaNombre','pistaDuracion','pistaVersion',
+            'votosPublico','sumaPublico','creado']));
     }
 
     // ---------- Fotos de participantes (JPEG comprimido en base64) ----------
     match /fotos/{fid} {
-      allow read: if true;
-      allow create, update: if esAdmin() || (
-        esDuenoEditable(request.resource.data.carreraId)
+      allow get: if esAdmin() || esDuenoDe(fid.split('_')[0])
+        || (resource != null && elegible(fid, get(participantePath(fid)).data));
+      allow list: if esAdmin() || esDuenoDe(resource.data.carreraId);
+      allow create, update: if !padronFijado() && (esAdmin() || esDuenoEditable(request.resource.data.carreraId))
         && fid.split('_')[0] == request.resource.data.carreraId
-        && request.resource.data.foto is string
-        && request.resource.data.foto.size() < 400000);   // ~300 KB máx.
-      allow delete: if esAdmin() || esDuenoEditable(resource.data.carreraId);
+        && existsAfter(/databases/$(database)/documents/participantes/$(fid))
+        && request.resource.data.keys().hasOnly(['carreraId', 'foto', 'actualizado'])
+        && request.resource.data.actualizado == request.time
+        && texto(request.resource.data.foto, 24, 399999)
+        && request.resource.data.foto.matches('data:image/jpeg;base64,[A-Za-z0-9+/]+={0,2}');
     }
 
     // ---------- Pistas de música (MP3 partido en trozos de 256 KB) ----------
@@ -132,53 +391,80 @@ service cloud.firestore {
     // pistas/{pid}/partes/{i} trozo en base64
     // Solo la ven el admin y el encargado dueño de la carrera.
     function esDuenoDe(carreraId) {
-      return logueado() && get(/databases/$(database)/documents/inscripciones/$(carreraId)).data.uid == request.auth.uid;
+      return esEncargado() && esTitular(get(inscPath(carreraId)).data);
     }
     match /pistas/{pid} {
-      allow read: if esAdmin() || esDuenoDe(resource.data.carreraId);
-      allow create, update: if esAdmin() || (
-        esDuenoEditable(request.resource.data.carreraId)
-        && pid.split('_')[0] == request.resource.data.carreraId
-        && request.resource.data.partes is int && request.resource.data.partes <= 40
-        && request.resource.data.tamano is int && request.resource.data.tamano <= 8388608);
-      allow delete: if esAdmin() || esDuenoEditable(resource.data.carreraId);
+      allow get: if esAdmin() || esDuenoDe(pid.split('_')[0]);
+      function parteVersion(version, i) {
+        return /databases/$(database)/documents/pistas/$(pid)/versiones/$(version)/partes/$(i);
+      }
+      function fichaValida(d) {
+        return d.carreraId == pid.split('_')[0]
+          && d.keys().hasOnly(['nombre','tipo','tamano','partes','duracion','carreraId','v'])
+          && texto(d.nombre, 1, 120) && texto(d.tipo, 1, 120) && texto(d.v, 36, 36)
+          && d.partes is int && d.partes >= 1 && d.partes <= 32
+          && d.tamano is int && d.tamano > 0 && d.tamano <= 8388608
+          && d.tamano <= d.partes * 262144 && d.tamano > (d.partes - 1) * 262144
+          && d.duracion is int && d.duracion >= 0
+          && existsAfter(parteVersion(d.v, '0')) && existsAfter(parteVersion(d.v, string(d.partes - 1)))
+          && getAfter(participantePath(pid)).data.pistaVersion == d.v;
+      }
+      allow create, update: if !sellado() && fichaValida(request.resource.data)
+        && (esAdmin() || esDuenoEditable(request.resource.data.carreraId));
+
+      match /versiones/{version}/partes/{i} {
+        allow get: if esAdmin() || esDuenoDe(pid.split('_')[0]);
+        allow create: if texto(version, 36, 36) && i.matches('([0-9]|[12][0-9]|3[01])')
+          && request.resource.data.keys().hasOnly(['d', 'carreraId'])
+          && request.resource.data.carreraId == pid.split('_')[0]
+          && texto(request.resource.data.d, 4, 349528)
+          && (esAdmin() || (!sellado() && esDuenoEditable(request.resource.data.carreraId)));
+        allow update: if request.resource.data == resource.data
+          && (esAdmin() || (!sellado() && esDuenoEditable(resource.data.carreraId)));
+      }
 
       match /partes/{i} {
         allow read: if esAdmin() || esDuenoDe(resource.data.carreraId);
-        allow create, update: if esAdmin() || (
-          esDuenoEditable(request.resource.data.carreraId)
-          && pid.split('_')[0] == request.resource.data.carreraId
-          && request.resource.data.d is string && request.resource.data.d.size() < 1000000);
-        allow delete: if esAdmin() || esDuenoEditable(resource.data.carreraId);
       }
     }
 
     // ---------- Calificaciones del jurado ----------
     match /calificaciones/{cid} {
-      allow read: if true; // transparencia: alimenta el ranking en vivo
-      allow create, update: if esJurado()
+      allow read: if esAdmin() || (esJurado() && resource.data.juradoUid == request.auth.uid);
+      function nota(n) { return n is number && n >= 1 && n <= 10 && n * 2 == int(n * 2); }
+      function calificacionValida(d) {
+        let c = d.criterios;
+        let p = get(/databases/$(database)/documents/participantes/$(d.participanteId)).data;
+        let media = (c.vestuario + c.pasarela + c.creatividad + c.identidad) / 4.0;
+        return d.keys().hasOnly(['participanteId','categoria','carreraId','juradoUid','juradoNombre','criterios','total','fecha'])
+          && c.keys().hasOnly(['vestuario','pasarela','creatividad','identidad'])
+          && nota(c.vestuario) && nota(c.pasarela) && nota(c.creatividad) && nota(c.identidad)
+          && d.total is number && d.total == int(media * 100 + 0.5) / 100.0
+          && d.categoria == p.categoria && d.carreraId == p.carreraId && elegible(d.participanteId, p)
+          && d.juradoNombre == perfil().nombre && d.fecha == request.time;
+      }
+      allow create, update: if esJurado() && padronFijado() && !sellado()
         && cid == request.resource.data.participanteId + '_' + request.auth.uid
         && request.resource.data.juradoUid == request.auth.uid
-        && request.resource.data.total is number
-        && request.resource.data.total >= 1 && request.resource.data.total <= 10
-        && exists(/databases/$(database)/documents/participantes/$(request.resource.data.participanteId))
+        && calificacionValida(request.resource.data)
         && evento().get('juradoBloqueado', false) == false;
-      allow delete: if esAdmin();
     }
 
     // ---------- Miniaturas (160 px) para la votación del público ----------
     // Las genera el admin al abrir la votación de una categoría.
     match /minis/{pid} {
-      allow read: if true;
-      allow write: if esAdmin();
+      allow read, write: if esAdmin();
     }
 
-    // ---------- Votos del público: 1 por persona y por categoría ----------
+    // ---------- Votos del público: 1 por UID y categoría ----------
     // ID = categoria_uid  →  imposible votar dos veces en la misma categoría.
     // Cada voto es un documento independiente (no hay un contador compartido
     // que se trabe cuando cientos de personas votan a la vez).
     match /votosCategoria/{vid} {
-      allow read: if true; // la pantalla y el admin cuentan los votos en vivo
+      allow list: if esAdmin();
+      allow get: if esAdmin() || (logueado() && vid in [
+        'sombrero_' + request.auth.uid, 'cosplay_' + request.auth.uid, 'tribus_' + request.auth.uid
+      ]);
 
       function votoValido() {
         let d = request.resource.data;
@@ -186,22 +472,24 @@ service cloud.firestore {
         let part = get(/databases/$(database)/documents/participantes/$(d.participanteId)).data;
         return logueado()
           && vid == d.categoria + '_' + request.auth.uid
-          && d.uid == request.auth.uid
-          && d.keys().hasOnly(['categoria', 'participanteId', 'uid', 'fecha'])
+          && d.uid == request.auth.uid && cat(d.categoria)
+          && !sellado() && padronFijado()
+          && d.keys().hasOnly(['categoria', 'participanteId', 'uid', 'fecha', 'ronda'])
+          && d.ronda == cfg.ronda
           && d.fecha == request.time
-          && cfg.categoria == d.categoria                         // votación abierta en esa categoría
+          && cfg.categoria == d.categoria
+          && d.participanteId in cfg.get('ids', [])                         // votación abierta en esa categoría
           && part.categoria == d.categoria                        // el elegido es de esa categoría
-          && get(/databases/$(database)/documents/inscripciones/$(part.carreraId)).data.estado == 'confirmado';
+          && elegible(d.participanteId, part);
       }
       allow create: if votoValido();
       // mientras la votación siga abierta, la persona puede cambiar su elección
       allow update: if votoValido() && resource.data.uid == request.auth.uid;
-      allow delete: if esAdmin();
     }
 
     // (colección antigua de votos 1–10: ya no se usa)
     match /votos/{vid} {
-      allow read, write: if esAdmin();
+      allow read: if esAdmin();
     }
   }
 }

@@ -47,6 +47,15 @@ export function esc(v) {
   return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
+export function idAleatorio() {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
+
 /** "Ingeniería de Sistemas" → "ingenieria-de-sistemas" (ID único por carrera). */
 export function slug(t) {
   return String(t).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
@@ -59,7 +68,7 @@ export function codigoRegistro() {
   return `GALA-2026-${n}`;
 }
 
-export const categoria = (id) => CATEGORIAS.find((c) => c.id === id) || { id, nombre: id, icono: '✨' };
+export const categoria = (id) => CATEGORIAS.find((c) => c.id === id) || { id, nombre: String(id ?? ''), icono: '✨' };
 
 export function fmtFecha(ts) {
   const d = ts?.toDate ? ts.toDate() : ts instanceof Date ? ts : null;
@@ -67,8 +76,25 @@ export function fmtFecha(ts) {
 }
 export const fmtNum = (n, d = 1) => (Number.isFinite(n) ? n : 0).toFixed(d);
 
-export function urlValida(u) {
-  try { const x = new URL(u); return x.protocol === 'https:' || x.protocol === 'http:'; } catch { return false; }
+export function urlSegura(u) {
+  try {
+    if (typeof u !== 'string' || !/^https:\/\//i.test(u)) return '';
+    const url = new URL(u);
+    return url.protocol === 'https:' && !url.username && !url.password ? url.href : '';
+  } catch { return ''; }
+}
+
+export const urlValida = (u) => !!urlSegura(u);
+
+export function imagenJpeg(src) {
+  return typeof src === 'string' && src.length < 400000
+    && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(src) ? src : '';
+}
+
+export function celdaCsv(valor) {
+  const s = String(valor ?? '');
+  const segura = /^\s*[=+@＝＋＠−－-]|^[\x00-\x1f]/.test(s) ? "'" + s : s;
+  return '"' + segura.replace(/"/g, '""') + '"';
 }
 
 /** Contraseña temporal legible, ej. "Gala-7Kq4-2026" */
@@ -195,61 +221,56 @@ export function montarNavbar(activo = '', opciones = {}) {
 }
 
 // ---------------- Resultados ----------------
-/**
- * Cuenta los votos del público: { participanteId: cantidad }.
- * Cada documento de votosCategoria es el voto de UNA persona en UNA categoría.
- */
-export function contarVotos(votos) {
-  const c = {};
-  for (const v of votos) c[v.participanteId] = (c[v.participanteId] || 0) + 1;
-  return c;
+export function participanteActivo(p, inscripcion) {
+  if (inscripcion?.id !== p.carreraId) return false;
+  const cupo = `${p.categoria}_${p.slot}`;
+  return (inscripcion.cupos ? inscripcion.cupos[cupo] : `${p.carreraId}_${cupo}`) === p.id;
 }
 
-/**
- * Calcula la nota final de cada participante (escala 0 a 10).
- *  • Jurado:  promedio de las calificaciones (1–10).
- *  • Público: el más votado de su categoría recibe 10 y el resto en proporción
- *             (ej. 40 votos = 10, 20 votos = 5, 0 votos = 0).
- *  final = jurado × pesoJurado + público × (1 − pesoJurado)
- */
-export function calcularRanking(participantes, calificaciones, pesoJurado = PESO_JURADO_DEFAULT, conteo = {}) {
-  const notas = {};
-  for (const c of calificaciones) (notas[c.participanteId] ||= []).push(Number(c.total) || 0);
-  const maxPorCat = {};
-  for (const p of participantes) maxPorCat[p.categoria] = Math.max(maxPorCat[p.categoria] || 0, conteo[p.id] || 0);
-  return participantes.map((p) => {
-    const n = notas[p.id] || [];
-    const juradoProm = n.length ? n.reduce((a, b) => a + b, 0) / n.length : 0;
-    const votos = conteo[p.id] || 0;
-    const max = maxPorCat[p.categoria] || 0;
-    const publicoProm = max ? (10 * votos) / max : 0;
-    const final = juradoProm * pesoJurado + publicoProm * (1 - pesoJurado);
-    return { ...p, juradoProm, nJurado: n.length, votos, publicoProm, final };
-  }).sort((a, b) => b.final - a.final || b.votos - a.votos);
+export function participantesElegibles(inscripciones, participantes) {
+  const confirmadas = new Map(inscripciones.filter((i) => i.estado === 'confirmado').map((i) => [i.id, i]));
+  return participantes.filter((p) => participanteActivo(p, confirmadas.get(p.carreraId)));
 }
 
-export function htmlRanking(filas, { limite = 5, grande = false, compacto = false } = {}) {
-  const conNota = filas.filter((r) => r.final > 0);
-  if (!conNota.length) return `<p class="text-white/40 text-sm py-5 text-center">Aún sin presentaciones calificadas</p>`;
-  const medallas = ['🥇', '🥈', '🥉'];
-  return conNota.slice(0, limite).map((r, i) => `
-    <div class="${grande ? 'py-3' : compacto ? 'py-1.5' : 'py-2.5'} border-b border-white/5 last:border-0">
-      <div class="flex items-center gap-3">
-        <span class="w-8 text-center shrink-0 ${grande ? 'text-2xl' : 'text-lg'}">${medallas[i] || `<span class="text-white/40 text-sm font-semibold">${i + 1}</span>`}</span>
-        <div class="flex-1 min-w-0">
-          <div class="flex items-baseline justify-between gap-2">
-            <p class="truncate font-semibold ${grande ? 'text-xl' : ''}">${esc(r.nombre)}</p>
-            <p class="font-display font-bold text-oro tabular-nums ${grande ? 'text-2xl' : 'text-lg'}">${fmtNum(r.final, 2)}</p>
-          </div>
-          <p class="text-xs text-white/50 truncate">${esc(r.carrera)} · Jurado ${fmtNum(r.juradoProm)} · Público ${r.votos} voto${r.votos === 1 ? '' : 's'}</p>
-          <div class="barra mt-1.5"><span style="width:${Math.min(100, r.final * 10)}%"></span></div>
-        </div>
-      </div>
-    </div>`).join('');
+export function calcularRanking(inscripciones, participantes, calificaciones, votos, pesoJurado = PESO_JURADO_DEFAULT) {
+  const elegibles = participantesElegibles(inscripciones, participantes);
+  const porId = new Map(elegibles.map((p) => [p.id, p]));
+  const notas = new Map(), conteo = new Map();
+  for (const c of calificaciones) {
+    const p = porId.get(c.participanteId);
+    if (!p || c.categoria !== p.categoria || c.carreraId !== p.carreraId
+      || !Number.isFinite(c.total) || c.total < 1 || c.total > 10) continue;
+    const n = notas.get(p.id) || { suma: 0, cantidad: 0 };
+    n.suma += Math.round(c.total * 100);
+    n.cantidad++;
+    notas.set(p.id, n);
+  }
+  for (const v of votos) {
+    const p = porId.get(v.participanteId);
+    if (p?.categoria === v.categoria) conteo.set(p.id, (conteo.get(p.id) || 0) + 1);
+  }
+  return Object.fromEntries(CATEGORIAS.map(({ id }) => {
+    const grupo = elegibles.filter((p) => p.categoria === id);
+    const max = Math.max(0, ...grupo.map((p) => conteo.get(p.id) || 0));
+    const filas = grupo.map((p) => {
+      const n = notas.get(p.id), votos = conteo.get(p.id) || 0;
+      const juradoProm = n ? n.suma / (100 * n.cantidad) : 0;
+      const publicoProm = max ? 10 * votos / max : 0;
+      return { ...p, juradoProm, nJurado: n?.cantidad || 0, votos, publicoProm,
+        final: juradoProm * pesoJurado + publicoProm * (1 - pesoJurado) };
+    });
+    // La tolerancia absorbe ruido de coma flotante; el criterio secundario histórico es el número de votos.
+    const compara = (a, b) => Math.abs(a.final - b.final) > 1e-12 ? b.final - a.final : b.votos - a.votos;
+    filas.sort(compara);
+    filas.forEach((f, i) => {
+      f.puesto = f.final > 0 ? (i && compara(f, filas[i - 1]) === 0 ? filas[i - 1].puesto : i + 1) : null;
+      f.empate = f.puesto !== null && ((i > 0 && compara(f, filas[i - 1]) === 0)
+        || (i + 1 < filas.length && compara(f, filas[i + 1]) === 0));
+    });
+    return [id, filas];
+  }));
 }
 
-// ---------------- Animaciones ----------------
-/** Anima un número desde su valor actual hasta `valor`. */
 export function animarNumero(el, valor, dec = 0, ms = 900) {
   if (!el) return;
   const desde = Number(el.dataset.v || 0);

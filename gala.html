@@ -157,7 +157,7 @@
     import { montarNavbar, EVENTO, CATEGORIAS, TOTAL_CUPOS, esc, $, activarReveal, cuentaRegresiva, animarNumero } from './js/ui.js';
     import { db, escucharEvento, escucharVotacion } from './js/core.js';
     import { polvoDorado } from './js/fx.js';
-    import { collection, query, where, onSnapshot, getDocs } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+    import { doc, onSnapshot } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 
     montarNavbar('gala.html');
     polvoDorado($('#fx'));
@@ -224,11 +224,10 @@
             </article>`;
         }).join('');
       };
-      onSnapshot(query(collection(db, 'inscripciones'), where('estado', '==', 'confirmado')),
-        async (s) => {
-          confirmadas = s.docs.map((d) => ({ id: d.id, ...d.data() }));
-          // participantes: lectura única (no en vivo) para no gastar una lectura por cada voto
-          try { participantes = (await getDocs(collection(db, 'participantes'))).docs.map((d) => ({ id: d.id, ...d.data() })); } catch {}
+      onSnapshot(doc(db, 'config', 'catalogo'),
+        (s) => {
+          confirmadas = s.data()?.carreras || [];
+          participantes = s.data()?.participantes || [];
           pintar();
         },
         (e) => { console.error(e); grid.innerHTML = vacio('No se pudo cargar la lista (revisa las reglas de Firestore).'); });

@@ -1,119 +1,51 @@
-# Salesian Fashion Week 2026 — Plataforma de Gala
+# Salesian Gala
 
-Plataforma web en tiempo real de la gala inter-carreras de la Universidad Salesiana de Bolivia.
-Usa HTML5, Tailwind (CDN) y JavaScript modular con **Firebase v10** (Auth + Firestore). No necesita compilación.
+Aplicación web estática para un único evento. Usa HTML, CSS local, JavaScript modular, Firebase Authentication y Cloud Firestore. No requiere compilación. Firebase Web SDK se carga desde un CDN. El QR, el comprobante PNG y el ZIP también dependen de recursos externos.
 
-## Páginas
+## Desarrollo y ensayo
 
-| Archivo | Para quién | Qué hace |
-|---|---|---|
-| `index.html` | Todos | **Portada** estilo afiche (neón, fuegos artificiales, confeti) |
-| `gala.html` | Público | Landing de gala: hero, información, categorías, bases, **carreras confirmadas en vivo** |
-| `login.html` | Encargados, jurados y admin | Ingreso / creación de cuenta. Redirige según el rol |
-| `panel.html` | Encargado de carrera | Inscripción oficial + **6 participantes (2 por categoría)** + comprobante con código `GALA-2026-XXXX` |
-| `jurado.html` | Jurado | Ve quién está en escena y califica 4 criterios (1–10) |
-| `votar.html` | Público (QR) | Vota 1–10 al participante en escena + ranking en vivo |
-| `pantalla.html` | Proyector | Participante en escena, QR, contador de votos con “+1”, ranking y **podio de ganadores** |
-| `admin.html` | Organización | Control en vivo, aprobar inscripciones, roles, carreras, exportar CSV |
-
-## Puesta en marcha (unos 15 minutos)
-
-1. **Crea el proyecto** en https://console.firebase.google.com
-2. **Authentication → Método de acceso**: activa **Correo/contraseña** y **Anónimo** (el anónimo sirve para el voto del público).
-3. **Firestore Database → Crear base de datos** (modo producción).
-4. **Firestore → Reglas**: pega el contenido de `firestore.rules` y publica.
-5. **Configuración del proyecto → Tus apps → Web (</>)**: copia el `firebaseConfig` y pégalo en `js/firebase-config.js`.
-6. **Edita los datos del evento** (fecha, hora, lugar y cuenta regresiva) en `js/ui.js` → objeto `EVENTO`.
-7. **Primer administrador** (solo una vez):
-   - Crea tu cuenta desde `login.html` → “Crear cuenta” (esa pestaña aparece mientras el evento no esté inicializado).
-   - En Firestore abre `usuarios/{tu-uid}` y cambia `rol` de `encargado` a `admin`.
-   - Entra a `admin.html`: se crea solo el documento `config/evento` y el auto-registro queda **cerrado**.
-8. **Resto de cuentas**: desde `admin.html → 👥 Usuarios → Crear cuenta` (ver abajo).
-
-### Publicar (recomendado: Firebase Hosting)
+Requisitos locales: Python 3, Firebase CLI y Java compatible con el emulador de Firestore. Usar un navegador reciente. Ejecutar desde la raíz:
 
 ```bash
-npm i -g firebase-tools
-firebase login
-firebase init hosting   # elige tu proyecto, carpeta pública "." , NO es SPA
-firebase deploy
+python3 scripts/ensayo.py
 ```
 
-También funciona en Netlify, Vercel o GitHub Pages. **No lo abras con doble clic** (`file://`): los módulos JS necesitan un servidor.
-Para probar en local: `npx serve .` o `python3 -m http.server`.
+Abrir `http://127.0.0.1:8000/`. Para varios dispositivos en una red privada de confianza, ejecutar `python3 scripts/ensayo.py IP_PRIVADA --red-de-confianza`, sustituyendo `IP_PRIVADA` por la IPv4 del equipo servidor. Todos deben abrir `http://IP_PRIVADA:8000/`. La aplicación temporal conecta Auth al puerto 19092 y Firestore al 18082 del mismo equipo. Usar perfiles separados para administración, encargados, jurado y voto. No abrir puertos en el router ni usar túneles públicos.
 
-> El QR de `pantalla.html` apunta a `votar.html` del mismo dominio, así que proyecta la pantalla desde la **URL publicada**, no desde localhost.
+El script crea una copia temporal sin la configuración oficial y arranca `demo-salesian-gala`. Crea seis cuentas sintéticas y tres carreras, y ofrece JPEG y WAV en `/muestras/`. Los usuarios son `admin`, `jurado1`, `jurado2` y `encargado1` a `encargado3`, todos con dominio `@example.test` y clave sintética `Gala-Demo-2026!`. El padrón empieza vacío para probar el registro. Detener con Ctrl+C descarta el estado demo. El modo `pantalla.html?ensayo` usa un guion ficticio sin Firebase.
 
-## Cuentas (todo desde el panel del admin)
+La validación, los pasos multidispositivo y el checklist están en [05_validacion_final.md](05_validacion_final.md).
 
-`admin.html → 👥 Usuarios`:
-- **Crear cuenta**: eliges *Encargado*, *Jurado* o *Admin*, escribes nombre y correo; la contraseña temporal se genera sola (🎲).
-  Para encargados puedes **asignar su carrera** y su formulario vendrá con la carrera fija.
-- Al crearla aparecen las **credenciales listas para copiar o enviar por WhatsApp**. Tu sesión de admin no se cierra.
-- En la lista puedes cambiar el rol, asignar carrera, **desactivar** (rol *Inactivo*) o enviar un **correo para cambiar contraseña** (📧).
-- Interruptor **Auto-registro de encargados**: si lo activas, vuelve a aparecer “Crear cuenta” en el login.
+## Páginas y roles
 
-## Fotos de los participantes
+| Página | Uso |
+|---|---|
+| `index.html` / `gala.html` | Portada, información y carreras confirmadas. |
+| `login.html` | Acceso por correo y contraseña, recuperación y redirección por rol. |
+| `panel.html` | Inscripción y edición del encargado, fotos, pistas, comprobante imprimible o PNG. |
+| `admin.html` | Confirmaciones, usuarios, pasarela, voto, cierre oficial, podio y exportaciones CSV/ZIP. |
+| `jurado.html` | Calificación y revisión de notas propias. |
+| `votar.html` | Voto por favorito mediante QR, con Auth anónima cuando no hay otra sesión. |
+| `pantalla.html` | Proyección de escena, candidatos, contador y premiación. Una sesión admin permite reproducir las pistas y mantener la operación automática. |
+| `ceremonia.html` | Administración prepara la premiación oficial. Administración y jurado autorizado controlan los pasos. |
 
-- Al inscribir, cada participante **debe** tener una foto (vertical, cuerpo entero, con el vestuario de su categoría).
-- Se comprime en el celular (~60–150 KB) y se guarda en la colección `fotos` de Firestore. **No se usa Firebase Storage**,
-  porque hoy exige el plan de pago Blaze; así todo sigue en el plan gratuito.
-- La foto aparece en la pantalla gigante, en el celular del público al votar, en la mesa del jurado, en el podio y en el comprobante.
-- El admin ve las fotos con el ícono 📷 (⚠️ = falta foto).
+## Operación del evento
 
-## Cuotas gratuitas y el día de la gala
+1. El encargado registra hasta seis participantes, dos por categoría. La organización confirma las carreras y revisa la identidad y los medios. Un reemplazo recibe otro ID. Una corrección previa al bloqueo conserva el ID.
+2. La primera presentación o votación fija todo el padrón. Desde entonces se bloquean altas, reemplazos y cambios de elegibilidad. La pasarela permite pausa y reanudación. La pantalla puede avanzar si tiene sesión de admin y conexión.
+3. Cada jurado califica cuatro criterios. El voto público registra un favorito por UID y categoría, modificable dentro de la ronda abierta. El anonimato no acredita una persona única. Otro navegador o perfil puede obtener otro UID. Mantener una sesión administrativa activa para actualizar el contador.
+4. Al terminar todas las categorías, cerrar el voto, bloquear al jurado y usar **Cerrar resultados oficialmente**. El cierre es irreversible. La ponderación por defecto es 70 % jurado y 30 % público. El podio, la ceremonia y el CSV oficial se basan en la misma instantánea.
+5. Un empate exacto tras el criterio secundario de votos comparte puesto. El podio presenta los puestos compartidos. La ceremonia individual no permite una selección que incluya empate.
 
-Plan gratuito (Spark): 50.000 lecturas y 20.000 escrituras por día. Para cuidarlas:
-- El celular del público **no** escucha todos los participantes: solo lee al que está en escena y el ranking cuando toca “↻ Actualizar”.
-- El ranking del público lo publica `admin.html` en `config/ranking` (máx. cada 8 s). **Deja admin.html abierto durante la gala.**
-- Estimación: hasta ~100–150 votantes cabe en el plan gratuito. Si esperas más público, activa el plan **Blaze** solo para ese día
-  y pon una **alerta de presupuesto** (p. ej. 5 USD). A esa escala el costo suele ser de centavos.
+## Configuración oficial y publicación
 
-## Flujo de la noche
+Conservar `js/firebase-config.js` fuera de Git. El archivo debe exportar `firebaseConfig` con los campos web de la app del proyecto autorizado. Mantener las credenciales privadas de servicio fuera del repositorio y de Hosting. Habilitar correo/contraseña y acceso anónimo, configurar Firestore y crear el primer admin mediante Authentication y el documento `usuarios/{uid}` con `rol: "admin"`. El panel se encarga de las demás cuentas.
 
-1. En `admin.html → Control en vivo`, toca **▶ En escena** sobre un participante.
-   → Aparece en la pantalla gigante, en los celulares del jurado y del público.
-2. Al terminar la pasarela, **🗳 Abrir votación**. El jurado califica; el público vota desde el QR.
-3. **■ Cerrar votación** y pasa al siguiente.
-4. Al final: **🏆 Revelar ganadores** muestra el podio por categoría con confeti.
+Confirmar el ID oficial con el responsable, revisar las migraciones y respaldar la versión previa. Con autorización, ejecutar con el ID explícito y en ventana de mantenimiento:
 
-Interruptores extra: ocultar resultados (suspenso), cerrar inscripciones, bloquear jurado y peso jurado/público (70/30 por defecto).
-
-## Cómo se calcula la nota
-
-```
-final = promedio_jurado × pesoJurado + promedio_público × (1 − pesoJurado)
-```
-Ambos en escala 1–10. El promedio del jurado es la media de sus 4 criterios.
-
-## Estructura de datos (Firestore)
-
-```
-config/evento                         control en vivo (solo admin escribe)
-usuarios/{uid}                        { nombre, email, rol: encargado|jurado|admin|inactivo, carrera? }
-inscripciones/{carreraId}             { carrera, agrupacion, delegado, celular, driveUrl,
-                                        codigo, estado: pendiente|confirmado|rechazado,
-                                        aceptaReglamento, uid, fechaRegistro }
-participantes/{carrera_categoria_n}   { carreraId, carrera, categoria, slot (1|2), nombre,
-                                        presentacion, driveUrl, tieneFoto, fotoV, votosPublico, sumaPublico }
-calificaciones/{participante_jurado}  { criterios{…}, total, juradoUid, juradoNombre }
-fotos/{participanteId}                { foto (JPEG base64), carreraId }
-config/ranking                        resumen del ranking que leen los celulares
-votos/{participante_uid}              { puntaje 1–10 } — 1 por dispositivo
+```bash
+firebase deploy --only firestore:rules --project "$PROYECTO_OFICIAL"
+firebase deploy --only hosting --project "$PROYECTO_OFICIAL"
 ```
 
-## Seguridad incluida (en `firestore.rules`)
-
-- **Una carrera = una inscripción**: el ID del documento es la carrera; si ya existe un registro activo, se rechaza (también se valida en una transacción y el selector la bloquea). Si la organización la **observa (rechaza)**, se libera para inscribirse de nuevo.
-- **Máximo 6 participantes por carrera**: IDs fijos `carrera_categoria_1|2`.
-- El encargado solo edita **su** inscripción y solo mientras está **pendiente**.
-- **Un voto por dispositivo y participante**, solo si la votación está abierta y ese participante está en escena. El contador sube en el mismo lote que el voto (no se puede inflar).
-- Solo jurados califican; solo el admin cambia roles y el control del evento.
-
-> Nota honesta: el voto anónimo es por navegador. Alguien que borre los datos del navegador o use otro equipo puede volver a votar. Para una gala universitaria suele bastar; si necesitas más control, se puede exigir inicio de sesión con Google o un código impreso en la entrada.
-
-## Personalización rápida
-
-- **Colores/tipografías**: `js/tw-config.js` y `assets/theme.css`
-- **Categorías, cupos y criterios**: `js/ui.js` (`CATEGORIAS`, `CUPOS_POR_CATEGORIA`, `CRITERIOS`). Si cambias los IDs de categorías, actualízalos también en `firestore.rules`.
-- **Lista de carreras**: desde `admin.html → Carreras` (sin tocar código).
+Para el orden detallado, las verificaciones posteriores y recuperación, consultar [05_validacion_final.md](05_validacion_final.md). Referencias oficiales de [reglas de Firebase](https://firebase.google.com/docs/rules/manage-deploy) y [rollback de Hosting](https://firebase.google.com/docs/hosting/manage-hosting-resources).

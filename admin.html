@@ -65,11 +65,13 @@
         </div>
         <div class="card p-6 space-y-4" id="interruptores"></div>
       </div>
-      <div class="card p-6" id="pasarelaAuto"></div>
+      <div class="card p-6" id="ingresoPanel"></div>
+      <!-- Pasarela automática anterior: solo aparece si quedó una ejecución activa, para poder detenerla -->
+      <div class="card p-6 hidden" id="pasarelaAuto"></div>
       <div class="card p-6" id="votacionPublico"></div>
       <div class="card p-6">
         <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
-          <h2 class="font-display text-2xl">Pasarela manual</h2>
+          <h2 class="font-display text-2xl">Participantes y puntajes</h2>
           <select id="filtroCat" class="input !w-auto !py-2 text-sm"></select>
         </div>
         <div id="listaEscena" class="divide-y divide-white/5"></div>
@@ -173,11 +175,15 @@
 
   <script type="module">
     window.__paginaLista = true; // solo se ejecuta si todos los archivos importados cargaron bien
-    import { montarNavbar, CATEGORIAS, CARRERAS_DEFAULT, $, $$, esc, categoria, fmtFecha, fmtNum, toast, calcularRanking, claveTemporal, contarVotos, miniDesdeDataUrl } from './js/ui.js';
-    import { db, auth, CONFIG_LISTO, requiereRol, escucharEvento, salir, mensajeError, EVENTO_DEFAULT, crearCuentaAuth, fotoDe, descargarPista, borrarPista } from './js/core.js';
-    import { restanteDe, duracionPara, fmtReloj, ordenSugerido, crearMotor, abrirVotacionCategoria } from './js/pasarela.js';
+    import { idAleatorio, montarNavbar, CATEGORIAS, CARRERAS_DEFAULT, $, $$, esc, categoria, fmtFecha, fmtNum, toast, calcularRanking, slug, claveTemporal, urlSegura, celdaCsv, participanteActivo, participantesElegibles } from './js/ui.js';
+    import { db, auth, CONFIG_LISTO, requiereRol, escucharEvento, escucharDatos, salir, mensajeError, EVENTO_DEFAULT, crearCuentaAuth, fotoDe, descargarPista } from './js/core.js';
+    import { ahoraServidor, calibrarReloj, relojCalibrado } from './js/proyeccion.js';
+    import { restanteDe, duracionPara, fmtReloj, crearMotor, abrirVotacionCategoria, ponerEscenaManual } from './js/pasarela.js';
+    import { cerrarResultados, refResultados, publicarConteoVotos } from './js/resultados.js';
+    import { ORDEN_INGRESO, CICLOS, resolverCarreras, construirTurnos, estadoTurno, progresoIngreso, categoriaCompleta, proximosTurnos, ultimoIngresado } from './js/ingreso.js';
+    import { refIngreso, iniciarIngreso, accionIngreso } from './js/ingresoControl.js';
     import { sendPasswordResetEmail } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
-    import { collection, doc, getDoc, getDocs, setDoc, updateDoc, onSnapshot, writeBatch, serverTimestamp, query, where, runTransaction }
+    import { collection, doc, getDocFromServer, setDoc, updateDoc, onSnapshot, writeBatch, serverTimestamp, runTransaction }
       from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 
     if (!CONFIG_LISTO) {
@@ -194,10 +200,26 @@
 
     // Crea config/evento la primera vez
     const refEvento = doc(db, 'config', 'evento');
-    if (!(await getDoc(refEvento)).exists()) { await setDoc(refEvento, EVENTO_DEFAULT); toast('Evento inicializado.'); }
+    const idsCarreras = (lista) => ({
+      carrerasIds: Object.fromEntries(lista.map((nombre) => [slug(nombre), nombre])),
+      carrerasNombres: Object.fromEntries(lista.map((nombre) => [nombre, slug(nombre)])),
+    });
+    try {
+      const inicial = await getDocFromServer(refEvento);
+      if (!inicial.exists()) {
+        await setDoc(refEvento, { ...EVENTO_DEFAULT, ...idsCarreras(CARRERAS_DEFAULT) });
+        toast('Evento inicializado.');
+      } else if (!inicial.data().carrerasNombres || !inicial.data().carrerasIds) {
+        await setDoc(refEvento, idsCarreras(inicial.data().carreras || CARRERAS_DEFAULT), { merge: true });
+      }
+    } catch (e) {
+      toast('No se pudo cargar el evento. Comprueba la conexión y recarga. ' + mensajeError(e), 'error', 10000);
+      throw e;
+    }
     const cambiar = (campos) => setDoc(refEvento, campos, { merge: true }).catch((e) => toast(mensajeError(e), 'error'));
 
     let evento = {}, inscripciones = [], participantes = [], calificaciones = [], usuarios = [];
+    let oficial = null;
     let votos = [], votacion = { categoria: null, candidatos: [] }, abriendo = null;
     let filtroInsc = 'pendiente', filtroCat = 'todas';
 
@@ -214,19 +236,24 @@
     };
 
     // ---------------- CONTROL EN VIVO ----------------
-    const confirmadas = () => new Set(inscripciones.filter((i) => i.estado === 'confirmado').map((i) => i.id));
-    const ranking = () => calcularRanking(participantes, calificaciones, evento.pesoJurado, contarVotos(votos));
+    const confirmarPadron = () => evento.padronFijado
+      || confirm('Esta acción fija el padrón de todas las categorías. ¿Continuar?');
+    const elegibles = () => participantesElegibles(inscripciones, participantes);
+    const rankingPorCategoria = () => oficial?.porCategoria
+      || calcularRanking(inscripciones, participantes, calificaciones, votos, evento.pesoJurado);
+    const ranking = () => Object.values(rankingPorCategoria()).flat();
 
     function pintarControl() {
       actualizarReproductor();
       pintarPasarela();
+      pintarIngreso();
       const filas = ranking();
       const p = filas.find((x) => x.id === evento.enEscena);
       $('#escenaActual').innerHTML = p ? `
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div><span class="badge badge-vivo pulso">En escena</span>
             <h2 class="font-display text-3xl mt-3">${esc(p.nombre)}</h2>
-            <p class="text-white/60 text-sm">${categoria(p.categoria).icono} ${categoria(p.categoria).nombre} · ${esc(p.carrera)}</p></div>
+            <p class="text-white/60 text-sm">${categoria(p.categoria).icono} ${esc(categoria(p.categoria).nombre)} · ${esc(p.carrera)}</p></div>
           <button id="btnRetirar" class="btn btn-ghost btn-sm">Retirar de escena</button>
         </div>
         <div class="grid grid-cols-2 gap-3 mt-5 text-center">
@@ -236,11 +263,11 @@
 `
         : `<div class="text-center py-6"><p class="text-4xl">🎬</p><p class="font-display text-2xl mt-2">Nadie en escena</p>
            <p class="text-white/50 text-sm mt-1">Elige un participante de la lista de abajo.</p></div>`;
-      $('#btnRetirar')?.addEventListener('click', () => cambiar({ enEscena: null }));
+      $('#btnRetirar')?.addEventListener('click', () => ponerEscenaManual(db, null).catch(err));
       pintarVotacion(filas);
 
       // Interruptores
-      const sw = (id, txt, on, ayuda) => `
+      const sw = (id, txt, on) => `
         <button data-sw="${id}" class="w-full flex items-center justify-between gap-3 text-left">
           <span class="font-medium text-sm">${txt}</span>
           <span class="w-12 h-7 rounded-full p-1 transition shrink-0 ${on ? 'bg-oro' : 'bg-white/15'}"><span class="block w-5 h-5 rounded-full bg-noche transition ${on ? 'translate-x-5' : ''}"></span></span>
@@ -248,49 +275,71 @@
       const pj = Math.round((evento.pesoJurado ?? 0.7) * 100);
       $('#interruptores').innerHTML = `
         <h3 class="font-display text-xl">Ajustes en vivo</h3>
-        ${sw('mostrarResultados', 'Ranking en celulares del público', evento.mostrarResultados === true, 'Apagado = sorpresa hasta la premiación')}
-        ${sw('inscripcionesAbiertas', 'Inscripciones abiertas', evento.inscripcionesAbiertas !== false, 'Permite nuevas inscripciones')}
-        ${sw('juradoBloqueado', 'Bloquear jurado', !!evento.juradoBloqueado, 'Congela las calificaciones')}
-        ${sw('edicionAbierta', 'Encargados pueden editar', evento.edicionAbierta !== false, 'Nombres, fotos y pistas tras confirmar')}
-        ${sw('musicaEnPantalla', 'Música en la pantalla gigante', evento.musicaEnPantalla !== false, 'Suena la pista de quien está en escena')}
+        ${evento.padronFijado ? '<p class="text-xs text-amber-300">Padrón fijado. La elegibilidad ya no se puede cambiar.</p>' : ''}
+
+        ${sw('inscripcionesAbiertas', 'Inscripciones abiertas', evento.inscripcionesAbiertas !== false)}
+        ${sw('juradoBloqueado', 'Bloquear jurado', !!evento.juradoBloqueado)}
+        ${sw('edicionAbierta', 'Encargados pueden editar', evento.edicionAbierta !== false)}
+        ${sw('musicaEnPantalla', 'Música en la pantalla gigante', evento.musicaEnPantalla !== false)}
         <div><label class="label !mb-1">Peso del jurado: <span class="text-oro2">${pj} %</span> · público ${100 - pj} %</label>
-          <input id="rPeso" type="range" min="50" max="100" step="5" value="${pj}" class="rango" style="--p:${((pj - 50) / 50) * 100}%"></div>
+          <input id="rPeso" type="range" min="50" max="100" step="5" value="${pj}" class="rango" style="--p:${((pj - 50) / 50) * 100}%" ${evento.resultadosCerrados ? 'disabled' : ''}></div>
         <div class="linea-oro opacity-40"></div>
+        <button id="btnCerrarResultados" class="btn btn-ghost w-full" ${oficial ? 'disabled' : ''}>
+          ${oficial ? 'Resultados oficiales cerrados' : evento.resultadosCerrados ? 'Completar instantánea oficial' : 'Cerrar resultados oficialmente'}</button>
         <button id="btnFase" class="btn ${evento.fase === 'ganadores' ? 'btn-ghost' : 'btn-oro'} w-full">
           ${evento.fase === 'ganadores' ? '↩ Volver a modo gala' : '🏆 Revelar ganadores en pantalla'}</button>`;
       $$('[data-sw]').forEach((b) => (b.onclick = () => {
         const k = b.dataset.sw;
-        const actual = ['juradoBloqueado', 'mostrarResultados'].includes(k) ? evento[k] === true : evento[k] !== false;
+        const actual = k === 'juradoBloqueado' ? evento[k] === true : evento[k] !== false;
+        if (k === 'juradoBloqueado' && evento.resultadosCerrados) return;
         cambiar({ [k]: !actual });
       }));
       $('#rPeso').onchange = (e) => cambiar({ pesoJurado: Number(e.target.value) / 100 });
-      $('#btnFase').onclick = () => {
+      $('#btnCerrarResultados').onclick = async (e) => {
+        if (!confirm('El cierre es definitivo. ¿Fijar los resultados oficiales?')) return;
+        e.target.disabled = true;
+        try { await cerrarResultados(db); toast('Resultados oficiales guardados.'); }
+        catch (err) { toast(mensajeError(err), 'error'); }
+        finally { pintarControl(); }
+      };
+      $('#btnFase').onclick = async () => {
         const revelar = evento.fase !== 'ganadores';
         if (revelar && !confirm('¿Revelar el podio de ganadores en la pantalla gigante?')) return;
-        cambiar({ fase: revelar ? 'ganadores' : 'gala', ...(revelar ? { mostrarResultados: true } : {}) });
+        if (revelar && !oficial) return toast('Cierra oficialmente los resultados antes de revelar el podio.', 'info');
+        try {
+          const lote = writeBatch(db);
+          lote.set(refEvento, { fase: revelar ? 'ganadores' : 'gala' }, { merge: true });
+          if (revelar) lote.set(doc(db, 'config', 'ranking'), {
+            oficial: true,
+            porCategoria: oficial.podio,
+          });
+          await lote.commit();
+        } catch (e) { toast(mensajeError(e), 'error'); }
       };
 
       // Lista de pasarela
-      const conf = confirmadas();
       $('#filtroCat').innerHTML = `<option value="todas">Todas las categorías</option>` +
         CATEGORIAS.map((c) => `<option value="${c.id}" ${filtroCat === c.id ? 'selected' : ''}>${c.icono} ${c.nombre}</option>`).join('');
-      const lista = filas.filter((r) => conf.has(r.carreraId) && (filtroCat === 'todas' || r.categoria === filtroCat))
+      const lista = filas.filter((r) => filtroCat === 'todas' || r.categoria === filtroCat)
         .sort((a, b) => CATEGORIAS.findIndex((c) => c.id === a.categoria) - CATEGORIAS.findIndex((c) => c.id === b.categoria) || a.carrera.localeCompare(b.carrera) || a.slot - b.slot);
       $('#listaEscena').innerHTML = lista.length ? lista.map((r) => `
         <div class="flex items-center gap-3 py-3 ${r.id === evento.enEscena ? 'bg-oro/5 -mx-3 px-3 rounded-xl' : ''}">
           <span class="text-xl">${categoria(r.categoria).icono}</span>
           <div class="flex-1 min-w-0">
-            <p class="font-medium truncate">${r.tieneFoto ? `<button data-foto="${r.id}" data-v="${r.fotoV || 0}" data-n="${esc(r.nombre)}" title="Ver foto">📷</button> ` : '<span title="Sin foto" class="opacity-40">⚠️</span> '}${esc(r.nombre)} ${r.presentacion ? `<span class="text-white/45 italic text-sm">«${esc(r.presentacion)}»</span>` : ''}</p>
+            <p class="font-medium truncate">${r.tieneFoto ? `<button data-foto="${esc(r.id)}" data-v="${esc(r.fotoV || 0)}" data-n="${esc(r.nombre)}" title="Ver foto">📷</button> ` : '<span title="Sin foto" class="opacity-40">⚠️</span> '}${esc(r.nombre)} ${r.presentacion ? `<span class="text-white/45 italic text-sm">«${esc(r.presentacion)}»</span>` : ''}</p>
             <p class="text-xs text-white/45 truncate">${esc(r.carrera)} · 🗳 ${r.votos} votos · ⚖️ ${r.nJurado} jurados · <b class="text-oro2">${fmtNum(r.final, 2)}</b></p>
           </div>
           ${r.id === evento.enEscena ? '<span class="badge badge-vivo">En escena</span>'
-            : `<button data-escena="${r.id}" class="btn btn-ghost btn-sm shrink-0">▶ En escena</button>`}
+            : ingreso?.estado === 'en-curso'
+              // Durante el ingreso por ciclos el orden es obligatorio: no hay escena manual.
+              ? `<span class="text-xs text-white/45 shrink-0">${ingreso.ingresados.includes(r.id) ? '✓ Ingresó' : ingreso.omitidos.includes(r.id) ? '⏭ Omitido' : '○ Pendiente'}</span>`
+              : `<button data-escena="${esc(r.id)}" class="btn btn-ghost btn-sm shrink-0">▶ En escena</button>`}
         </div>`).join('') : `<p class="text-white/45 text-sm py-6 text-center">No hay participantes de carreras confirmadas todavía.</p>`;
-      $$('[data-escena]').forEach((b) => (b.onclick = () => cambiar({ enEscena: b.dataset.escena })));
+      $$('[data-escena]').forEach((b) => (b.onclick = () => { if (confirmarPadron()) conOpcionSinPista((omitir) => ponerEscenaManual(db, b.dataset.escena, omitir)).catch(err); }));
       activarVisor($('#listaEscena'));
     }
 
-    // ---------------- VOTACIÓN DEL PÚBLICO (1 voto por persona y categoría) ----------------
+    // ---------------- VOTACIÓN DEL PÚBLICO (1 voto por UID y categoría) ----------------
     const refVotacion = doc(db, 'config', 'votacion');
 
     // =============================================================
@@ -300,59 +349,41 @@
     //  saltan dos veces). Mantén admin.html abierto durante la pasarela.
     // =============================================================
     const refPas = doc(db, 'config', 'pasarela');
-    let pas = null, pasRecibido = 0;
-    let pasCat = CATEGORIAS[0].id, pasDur = 90, pasUsarPista = false, pasMax = 240, pasVotar = true;
-    const ordenes = {}; // categoria -> [pid] (orden editable antes de iniciar)
+    let pas = null, pasRecibido = 0, pasErrorAudio = false;
+    const relojId = idAleatorio();
+    const calibrar = () => calibrarReloj(db, relojId).catch((e) => console.warn('Hora de Firestore', e));
+    let calibracion = calibrar();
+    setInterval(() => { if (navigator.onLine) calibracion = calibrar(); }, 60000);
+    addEventListener('online', () => { calibracion = calibrar(); });
 
-    const candidatosPas = (cat) => {
-      const conf = confirmadas();
-      return participantes.filter((p) => p.categoria === cat && conf.has(p.carreraId));
-    };
-    function ordenDe(cat) {
-      const ids = new Set(candidatosPas(cat).map((p) => p.id));
-      let o = (ordenes[cat] || []).filter((id) => ids.has(id));
-      const faltan = ordenSugerido(candidatosPas(cat)).filter((id) => !o.includes(id));
-      o = [...o, ...faltan];
-      ordenes[cat] = o;
-      return o;
+    async function conOpcionSinPista(accion) {
+      await calibracion;
+      try { return await accion(false); }
+      catch (e) {
+        if (e.code !== 'audio-pendiente') throw e;
+        if (confirm(e.message + ' ¿Continuar sin exigir la pista preparada?')) return accion(true);
+      }
     }
     const partDe = (id) => participantes.find((p) => p.id === id);
-    const opcionesPas = () => ({ duracion: pasDur, usarPista: pasUsarPista, maxPista: pasMax });
 
     // Motor compartido con la pantalla gigante (ver js/pasarela.js)
     let motor = null;
     const programarMotor = () => {
       motor ||= crearMotor({
         db, obtenerParticipante: partDe,
-        alTerminar: async (d) => {
-          toast(`Pasarela de ${categoria(d.categoria).nombre} terminada.`);
-          if (d.abrirVotacionAlFinal) await abrirVotacion(d.categoria, true);
+        error: (e, voto) => {
+          if (e.code === 'audio-pendiente') { pasErrorAudio = true; pintarPasarela(); return; }
+          toast(voto ? 'Apertura automática pendiente. ' + mensajeError(e) : mensajeError(e), 'error');
         },
       });
       motor.programar(pas, pasRecibido);
     };
-    const avanzar = (desde, delta) => { programarMotor(); return motor.avanzar(desde, delta).catch((e) => toast(mensajeError(e), 'error')); };
-
-    async function iniciarPasarela() {
-      const orden = ordenDe(pasCat);
-      if (!orden.length) return toast('No hay participantes confirmados en esta categoría.', 'error');
-      if (pas?.activa && !confirm('Hay una pasarela en curso. ¿Reemplazarla?')) return;
-      const o = opcionesPas();
-      try {
-        await setDoc(refPas, {
-          activa: true, terminada: false, categoria: pasCat, orden, indice: 0, ...o,
-          restante: duracionPara(partDe(orden[0]), o), pausada: false,
-          abrirVotacionAlFinal: pasVotar, iniciada: serverTimestamp(),
-        });
-        await cambiar({ enEscena: orden[0] });
-        toast(`¡Pasarela de ${categoria(pasCat).nombre} iniciada!`);
-      } catch (e) { toast(mensajeError(e), 'error'); }
-    }
-    const accionPas = (campos) => updateDoc(refPas, campos).catch((e) => toast(mensajeError(e), 'error'));
-
     function pintarPasarela() {
       const box = $('#pasarelaAuto');
       if (!box) return;
+      // El ingreso por ciclos reemplazó a la preparación de la pasarela automática.
+      // Este bloque solo aparece si quedó una ejecución anterior activa o pendiente.
+      box.classList.toggle('hidden', !pas?.activa && !pas?.votoPendiente);
       // ----- En curso -----
       if (pas?.activa) {
         const cat = categoria(pas.categoria);
@@ -372,10 +403,11 @@
               <p class="text-xs text-white/45 mt-2 truncate">Siguiente: ${sig ? `<b class="text-white/80">${esc(sig.nombre)}</b> · ${esc(sig.carrera)}` : 'fin de la categoría'}</p>
             </div>
             <div class="text-center">
-              <p id="pasReloj" class="font-display text-6xl tabular-nums ${pas.pausada ? 'text-amber-300' : 'text-oro'}">${fmtReloj(restanteDe(pas, pasRecibido))}</p>
+              <p id="pasReloj" class="font-display text-6xl tabular-nums ${pas.pausada ? 'text-amber-300' : 'text-oro'}">${relojCalibrado() ? fmtReloj(restanteDe(pas, pasRecibido)) : '—'}</p>
               <p class="text-[10px] uppercase tracking-widest text-white/45">${pas.pausada ? 'En pausa' : 'restante'}</p>
             </div>
           </div>
+          ${pasErrorAudio ? '<p class="mt-3 text-amber-300 text-sm" role="status">Avance en espera. Prepara la siguiente pista en la pantalla o pulsa Siguiente para decidir si quieres continuar.</p>' : ''}
           <div class="barra mt-3 !h-2"><span id="pasBarra" style="width:0%"></span></div>
           <div class="grid grid-cols-3 sm:grid-cols-6 gap-2 mt-4">
             <button data-pa="ant" class="btn btn-ghost btn-sm" ${pas.indice === 0 ? 'disabled' : ''}>⏮ Anterior</button>
@@ -392,99 +424,216 @@
             }).join('')}</ol></details>
 `;
         $$('[data-pa]').forEach((b) => (b.onclick = () => {
-          const r = restanteDe(pas, pasRecibido);
-          ({
-            ant: () => avanzar(pas.indice, -1),
-            sig: () => avanzar(pas.indice, 1),
-            pausa: () => accionPas({ pausada: true, restante: r }),
-            seguir: () => accionPas({ pausada: false, restante: pas.restante }),
-            mas: () => accionPas({ restante: r + 30 }),
-            reini: () => accionPas({ restante: duracionPara(partDe(pas.orden[pas.indice]), pas) }),
-            fin: () => { if (confirm('¿Detener la pasarela automática?')) { accionPas({ activa: false }); cambiar({ enEscena: null }); } },
-          })[b.dataset.pa]();
+          const accion = b.dataset.pa;
+          if (accion === 'fin' && !confirm('¿Detener la pasarela automática?')) return;
+          const avance = accion === 'ant' || accion === 'sig';
+          const visto = pas, recibidoEn = pasRecibido;
+          conOpcionSinPista((omitirAudio) => motor.cambiar(visto, avance ? 'avanzar' : accion === 'fin' ? 'detener' : accion,
+            { delta: accion === 'ant' ? -1 : 1, recibidoEn, omitirAudio })).catch(err);
         }));
         return;
       }
 
-      // ----- Preparar -----
-      const orden = ordenDe(pasCat);
-      const totalSeg = orden.reduce((t, id) => t + duracionPara(partDe(id), opcionesPas()), 0);
+      if (pas?.votoPendiente) {
+        box.innerHTML = '<p class="text-amber-300">Apertura automática pendiente. Se reintenta al conectar. Si otra categoría está abierta, ciérrala primero.</p><div class="flex gap-2 mt-3"><button id="votoReintentar" class="btn btn-oro btn-sm">Reintentar</button><button id="votoOmitir" class="btn btn-ghost btn-sm">Omitir apertura</button></div>';
+        $('#votoReintentar').onclick = programarMotor;
+        $('#votoOmitir').onclick = () => {
+          if (confirm('¿Omitir la apertura automática?')) motor.omitirVoto(pas.id).catch(err);
+        };
+        return;
+      }
+      box.innerHTML = '';
+    }
+
+    // =============================================================
+    //  ORDEN DE INGRESO — 2 ciclos × (Sombrero → Tribus → Cosplay)
+    //  Ciclo 1: participante 1 de cada carrera; ciclo 2: participante 2.
+    //  El estado vive en config/ingreso (persistente). Confirmar un ingreso
+    //  pone al participante en escena y avanza al siguiente turno.
+    // =============================================================
+    let ingreso = null, ingresoCargado = false, ingresoOcupado = false, firmaIngreso = '';
+    const ESTADO_TURNO = {
+      ingresado: ['✓', 'Ingresó', 'text-white/45 line-through'],
+      omitido: ['⏭', 'Omitido', 'text-amber-300/80 line-through'],
+      actual: ['▶', 'Ahora', 'text-oro2 font-semibold'],
+      pendiente: ['○', 'Pendiente', 'text-white/80'],
+      vacante: ['—', 'Sin participante', 'text-white/30'],
+    };
+    function planPropuesto() {
+      const r = resolverCarreras(inscripciones);
+      return { ...r, turnos: construirTurnos(r.carreras, elegibles()) };
+    }
+
+    /** Las tres categorías, cada una con sus dos ciclos, y el estado de cada turno. */
+    function listaTurnos(d, turnos) {
+      return `<div class="grid md:grid-cols-3 gap-4 mt-6">${ORDEN_INGRESO.map(({ categoria: cat }) => {
+        const c = categoria(cat);
+        const ciclos = Array.from({ length: CICLOS }, (_, k) => k + 1).map((ciclo) => {
+          const filas = turnos.map((t, i) => ({ t, i })).filter(({ t }) => t.categoria === cat && t.ciclo === ciclo);
+          return `<p class="text-[11px] uppercase tracking-widest text-white/45 mt-3">Ciclo ${ciclo}</p>
+            <ol class="mt-1 space-y-1">${filas.map(({ t, i }) => {
+              const est = d ? estadoTurno(d, i) : (t.pid ? 'pendiente' : 'vacante');
+              const [icono, texto, clase] = ESTADO_TURNO[est];
+              return `<li class="flex items-center gap-2 rounded-lg px-3 py-1 text-xs ${est === 'actual' ? 'bg-oro/15 border border-oro/50' : 'bg-black/25'}" title="${texto}">
+                <span class="w-6 text-center ${clase}">${icono}</span>
+                <span class="flex-1 min-w-0 truncate ${clase}">${t.posicion}. ${esc(t.carrera)}${t.pid ? ` · ${esc(t.nombre)}` : ''}</span>
+                <span class="text-[10px] text-white/40 shrink-0">${texto}</span></li>`;
+            }).join('')}</ol>`;
+        }).join('');
+        return `<div class="min-w-0 rounded-2xl border border-white/10 bg-black/20 p-4">
+          <p class="font-semibold text-oro2">${c.icono} ${esc(c.nombre)}</p>${ciclos}</div>`;
+      }).join('')}</div>`;
+    }
+
+    function pintarIngreso() {
+      const box = $('#ingresoPanel');
+      if (!box || !ingresoCargado) return;
+      const d = ingreso;
+      const plan = d ? null : planPropuesto();
+      // Sin cambios relevantes no se redibuja (evita perder clics mientras llegan votos).
+      const firma = JSON.stringify([d?.id, d?.revision, ingresoOcupado, votacion.categoria, abriendo, evento.resultadosCerrados,
+        evento.padronFijado, !!pas?.activa, plan?.turnos, plan?.problemas, d && ultimoIngresado(d.historial) === evento.enEscena]);
+      if (firma === firmaIngreso) return;
+      firmaIngreso = firma;
+      const bloqueo = pas?.activa ? 'Detén primero la pasarela automática anterior.'
+        : evento.resultadosCerrados ? 'Los resultados ya están cerrados.' : '';
+
+      // ----- Sin iniciar: vista previa del plan -----
+      if (!d) {
+        const conParticipante = plan.turnos.filter((t) => t.pid).length;
+        const vacantes = plan.turnos.length - conParticipante;
+        const sinConfirmar = ORDEN_INGRESO.flatMap((b) => b.carreras).filter((k, i, a) => a.indexOf(k) === i && !plan.carreras[k]);
+        box.innerHTML = `
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div><h2 class="font-display text-2xl">Orden de ingreso</h2>
+              <p class="text-sm text-white/55 mt-1">Ciclo 1: Sombrero → Tribus → Cosplay con el participante 1 de cada carrera. Ciclo 2: el mismo orden con el participante 2.</p></div>
+            <span class="badge badge-pendiente">Sin iniciar</span>
+          </div>
+          ${plan.problemas.map((p) => `<p class="mt-3 text-sm text-[#ff9db0]">⚠️ ${esc(p)}</p>`).join('')}
+          ${sinConfirmar.length ? `<p class="mt-3 text-sm text-amber-300">Sin inscripción confirmada: ${sinConfirmar.map((k) => esc(plan.turnos.find((t) => t.clave === k).carrera)).join(', ')}. Sus turnos quedarán vacantes.</p>` : ''}
+          ${vacantes ? `<p class="mt-2 text-xs text-white/50">${vacantes} turno(s) sin participante se saltarán automáticamente.</p>` : ''}
+          ${bloqueo ? `<p class="mt-3 text-sm text-amber-300">${esc(bloqueo)}</p>` : ''}
+          <button id="ingIniciar" class="btn btn-oro w-full text-lg mt-5" ${plan.ambiguo || !conParticipante || bloqueo || ingresoOcupado ? 'disabled' : ''}>
+            ▶ Iniciar ingreso · ${conParticipante} participantes</button>
+          ${listaTurnos(null, plan.turnos)}`;
+        $('#ingIniciar').onclick = async () => {
+          if (!confirmarPadron()) return;
+          if (!confirm(`Se fijará el orden de ${conParticipante} ingresos en 2 ciclos. ¿Iniciar?`)) return;
+          ingresoOcupado = true; pintarIngreso();
+          try { await iniciarIngreso(db, planPropuesto().turnos, null); toast('Orden de ingreso iniciado: Ciclo 1.'); }
+          catch (e) { toast(mensajeError(e), 'error'); }
+          finally { ingresoOcupado = false; pintarIngreso(); }
+        };
+        return;
+      }
+
+      // ----- En curso o finalizado -----
+      const prog = progresoIngreso(d);
+      const fin = d.estado === 'finalizado';
+      const t = fin ? null : d.turnos[d.indice];
+      const cicloActual = t?.ciclo ?? CICLOS;
+      const cicloHecho = (n) => d.turnos.every((x, i) => x.ciclo !== n || !['actual', 'pendiente'].includes(estadoTurno(d, i)));
+      const enEscenaPid = ultimoIngresado(d.historial);
+      const enEscena = d.turnos.find((x) => x.pid === enEscenaPid);
+      const despues = proximosTurnos(d, 2)[1];
+      const ultimo = d.historial[d.historial.length - 1];
+      const ultimoTurno = ultimo ? d.turnos[ultimo.i] : null;
+      const p = t ? partDe(t.pid) : null;
+      const totalCat = t ? d.turnos.filter((x) => x.ciclo === t.ciclo && x.categoria === t.categoria).length : 0;
+      const listasVoto = ORDEN_INGRESO.map((b) => b.categoria)
+        .filter((cat) => categoriaCompleta(d, cat) && votacion.categoria !== cat && !evento.resultadosCerrados);
+      const deshabilitar = ingresoOcupado || !!bloqueo ? 'disabled' : '';
+
       box.innerHTML = `
         <div class="flex flex-wrap items-center justify-between gap-3">
-          <div><h2 class="font-display text-2xl">Pasarela automática</h2>
-</div>
-          ${pas?.terminada ? `<span class="badge badge-confirmado">✓ ${esc(categoria(pas.categoria).nombre)} terminada</span>` : ''}
+          <div><h2 class="font-display text-2xl">Orden de ingreso</h2>
+            <p class="text-sm text-white/55 mt-1">${prog.hechos} de ${prog.total} turnos registrados · ${prog.ingresados} ingresaron${prog.omitidos ? ` · ${prog.omitidos} omitidos` : ''}</p></div>
+          ${fin ? '<span class="badge badge-confirmado">✓ Ingresos finalizados</span>' : `<span class="badge badge-vivo pulso">Ciclo ${cicloActual} en curso</span>`}
         </div>
-        <div class="grid grid-cols-3 gap-2 mt-4">
-          ${CATEGORIAS.map((c) => `<button data-pcat="${c.id}" class="rounded-xl border py-2.5 text-sm transition ${pasCat === c.id ? 'border-oro bg-oro/15 text-oro2 font-semibold' : 'border-white/15 text-white/70'}">${c.icono} ${c.nombre}
-            <span class="block text-[10px] text-white/45">${candidatosPas(c.id).length} participantes</span></button>`).join('')}
+        <div class="grid grid-cols-2 gap-2 mt-4">
+          ${Array.from({ length: CICLOS }, (_, k) => k + 1).map((n) => `
+            <div class="rounded-xl border py-2.5 text-sm text-center ${!fin && n === cicloActual ? 'border-oro bg-oro/15 text-oro2 font-semibold' : 'border-white/15 text-white/70'}">
+              Ciclo ${n} <span class="block text-[10px] text-white/45">${cicloHecho(n) ? '✓ completo' : !fin && n === cicloActual ? 'en curso' : 'pendiente'}</span></div>`).join('')}
         </div>
-        <div class="grid md:grid-cols-2 gap-5 mt-5">
-          <div class="space-y-4">
-            <div><label class="label !mb-1">Tiempo por participante: <span class="text-oro2">${fmtReloj(pasDur)}</span></label>
-              <input id="pasDur" type="range" min="30" max="300" step="15" value="${pasDur}" class="rango" style="--p:${((pasDur - 30) / 270) * 100}%" ${pasUsarPista ? 'disabled' : ''}></div>
-            <label class="flex gap-3 items-start text-sm"><input id="pasUsar" type="checkbox" class="check" ${pasUsarPista ? 'checked' : ''}>
-              <span>Que cada uno dure lo que dura su pista</span></label>
-            ${pasUsarPista ? `<div><label class="label !mb-1">Máximo por pista: <span class="text-oro2">${fmtReloj(pasMax)}</span></label>
-              <input id="pasMax" type="range" min="60" max="360" step="15" value="${pasMax}" class="rango" style="--p:${((pasMax - 60) / 300) * 100}%"></div>` : ''}
-            <label class="flex gap-3 items-start text-sm"><input id="pasVotar" type="checkbox" class="check" ${pasVotar ? 'checked' : ''}>
-              <span>Al terminar, <b>abrir la votación del público</b> de esta categoría</span></label>
-            <p class="text-sm text-white/60">Duración total estimada: <b class="text-oro2">${fmtReloj(totalSeg)}</b></p>
-            <button id="pasIniciar" class="btn btn-oro w-full text-lg" ${orden.length ? '' : 'disabled'}>▶ Iniciar pasarela de ${esc(categoria(pasCat).nombre)}</button>
-          </div>
-          <div>
-            <div class="flex items-center justify-between mb-2">
-              <p class="label !mb-0">Orden de salida</p>
-              <div class="flex gap-2"><button id="pasSortear" class="btn btn-ghost btn-sm !py-1">🔀 Sortear</button>
-                <button id="pasRestaurar" class="btn btn-ghost btn-sm !py-1">↺ Por carrera</button></div>
+        <div class="barra mt-4 !h-2"><span style="width:${prog.porcentaje}%"></span></div>
+        <p class="text-[11px] text-white/45 mt-1 tabular-nums">Progreso general: ${prog.porcentaje} %</p>
+        ${bloqueo ? `<p class="mt-3 text-sm text-amber-300">${esc(bloqueo)}</p>` : ''}
+        ${fin ? `<div class="rounded-2xl border border-oro/50 bg-oro/5 p-5 mt-5 text-center">
+            <p class="text-4xl">🎉</p><p class="font-display text-2xl mt-2">Todos los ingresos han finalizado</p>
+            <p class="text-sm text-white/60 mt-1">Se completaron los dos ciclos de las tres categorías.</p></div>`
+          : `<div class="rounded-2xl border border-oro/50 bg-oro/5 p-5 mt-5">
+            <p class="eyebrow">Turno actual · Ciclo ${t.ciclo} · ${categoria(t.categoria).icono} ${esc(categoria(t.categoria).nombre)} · ${t.posicion} de ${totalCat}</p>
+            <p class="text-sm text-white/60 mt-3">Carrera: <b class="text-white">${esc(t.carrera)}</b> · Participante ${t.ciclo}</p>
+            <h3 class="font-display text-4xl mt-1 break-words">${esc(t.nombre)}</h3>
+            ${p?.presentacion ? `<p class="italic text-white/70 mt-1">«${esc(p.presentacion)}»</p>` : ''}
+            <p class="text-xs mt-2 ${p?.tienePista ? 'text-white/50' : 'text-amber-300/80'}">${p?.tienePista ? '🎵 ' + esc(p.pistaNombre || 'Pista subida') : 'Sin pista'}</p>
+            <button id="ingConfirmar" class="btn btn-oro w-full text-lg mt-4" ${deshabilitar}>${ingresoOcupado ? 'Registrando…' : `✓ Confirmar ingreso de ${esc(t.nombre)}`}</button>
+            <div class="grid grid-cols-2 gap-2 mt-2">
+              <button id="ingOmitir" class="btn btn-ghost btn-sm" ${deshabilitar}>⏭ Omitir (no se presentó)</button>
+              <button id="ingDeshacer" class="btn btn-ghost btn-sm" ${!ultimo || deshabilitar ? 'disabled' : ''}>↺ Deshacer último</button>
             </div>
-            <ol class="space-y-1.5 max-h-72 overflow-y-auto scroll-fino pr-1">
-              ${orden.map((id, i) => { const q = partDe(id); return `<li class="flex items-center gap-2 rounded-lg bg-black/25 px-3 py-2 text-sm">
-                <span class="w-6 text-white/40 tabular-nums">${i + 1}</span>
-                <span class="flex-1 min-w-0 truncate">${esc(q.nombre)} <span class="text-white/40">· ${esc(q.carrera)}</span></span>
-                <span class="text-[11px] ${q.tienePista ? 'text-white/50' : 'text-amber-300/80'}">${q.tienePista ? '🎵' : 'sin pista'}</span>
-                <button data-mv="${i}" data-d="-1" class="px-1.5 text-white/60 hover:text-oro2" ${i === 0 ? 'disabled' : ''} title="Subir">▲</button>
-                <button data-mv="${i}" data-d="1" class="px-1.5 text-white/60 hover:text-oro2" ${i === orden.length - 1 ? 'disabled' : ''} title="Bajar">▼</button></li>`; }).join('')
-                || '<li class="text-white/45 text-sm">Sin participantes de carreras confirmadas.</li>'}
-            </ol>
-          </div>
-        </div>`;
-      $$('[data-pcat]').forEach((b) => (b.onclick = () => { pasCat = b.dataset.pcat; pintarPasarela(); }));
-      // 'change' (al soltar) para no redibujar el control mientras se arrastra
-      $('#pasDur')?.addEventListener('change', (e) => { pasDur = Number(e.target.value); pintarPasarela(); });
-      $('#pasMax')?.addEventListener('change', (e) => { pasMax = Number(e.target.value); pintarPasarela(); });
-      $('#pasUsar').onchange = (e) => { pasUsarPista = e.target.checked; pintarPasarela(); };
-      $('#pasVotar').onchange = (e) => { pasVotar = e.target.checked; };
-      $('#pasIniciar').onclick = iniciarPasarela;
-      $('#pasSortear').onclick = () => { const o = ordenDe(pasCat); for (let i = o.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [o[i], o[j]] = [o[j], o[i]]; } pintarPasarela(); };
-      $('#pasRestaurar').onclick = () => { ordenes[pasCat] = ordenSugerido(candidatosPas(pasCat)); pintarPasarela(); };
-      $$('[data-mv]').forEach((b) => (b.onclick = () => {
-        const o = ordenDe(pasCat), i = Number(b.dataset.mv), j = i + Number(b.dataset.d);
-        [o[i], o[j]] = [o[j], o[i]]; pintarPasarela();
-      }));
+            <p class="text-xs text-white/45 mt-3">Después: ${despues ? `<b class="text-white/80">${esc(despues.nombre)}</b> · ${esc(despues.carrera)} · Ciclo ${despues.ciclo} · ${esc(categoria(despues.categoria).nombre)}` : 'fin del recorrido'}</p>
+          </div>`}
+        <p class="text-sm text-white/60 mt-4">En escena: ${enEscena ? `<b class="text-white">${esc(enEscena.nombre)}</b> · ${esc(enEscena.carrera)}${enEscenaPid !== evento.enEscena ? ' <span class="text-amber-300 text-xs">(retirado de la pantalla)</span>' : ''}` : '<span class="text-white/45">nadie todavía</span>'}</p>
+        ${fin && ultimo ? `<button id="ingDeshacer" class="btn btn-ghost btn-sm mt-3" ${deshabilitar}>↺ Deshacer último (${esc(ultimoTurno.nombre)})</button>` : ''}
+        ${listasVoto.length ? `<div class="flex flex-wrap gap-2 mt-4">${listasVoto.map((cat) => `
+          <button data-ing-voto="${cat}" class="btn btn-ghost btn-sm" ${votacion.categoria || abriendo ? 'disabled' : ''}>🗳 ${esc(categoria(cat).nombre)} completa · abrir votación</button>`).join('')}</div>` : ''}
+        ${listaTurnos(d, d.turnos)}
+        <details class="mt-5"><summary class="text-xs text-white/50 cursor-pointer">Opciones avanzadas</summary>
+          <p class="text-[11px] text-white/45 mt-2">Reiniciar genera un plan nuevo con los participantes actuales y descarta el registro de ingresos.</p>
+          <button id="ingReiniciar" class="btn btn-peligro btn-sm mt-2" ${deshabilitar}>Reiniciar orden de ingreso</button></details>`;
+
+      const ejecutar = async (accion, pid, nombre) => {
+        if (ingresoOcupado) return;
+        ingresoOcupado = true; pintarIngreso();
+        const visto = ingreso;
+        try {
+          const hecho = accion === 'ingresar'
+            ? await conOpcionSinPista((omitirAudio) => accionIngreso(db, visto, accion, pid, { omitirAudio }))
+            : await accionIngreso(db, visto, accion, pid);
+          if (hecho) toast({ ingresar: `✓ Ingresó ${nombre}.`, omitir: `Turno omitido: ${nombre}.`, deshacer: `Se deshizo el registro de ${nombre}.` }[accion]);
+        } catch (e) { toast(mensajeError(e), 'error', 6000); }
+        finally { ingresoOcupado = false; pintarIngreso(); }
+      };
+      $('#ingConfirmar')?.addEventListener('click', () => ejecutar('ingresar', t.pid, t.nombre));
+      $('#ingOmitir')?.addEventListener('click', () => {
+        if (confirm(`¿Omitir el turno de ${t.nombre} (${t.carrera})? No volverá a ingresar salvo que deshagas esta acción.`)) ejecutar('omitir', t.pid, t.nombre);
+      });
+      $('#ingDeshacer')?.addEventListener('click', () => {
+        if (confirm(`¿Deshacer el último registro (${ultimoTurno.nombre})? El turno volverá a quedar pendiente.`)) ejecutar('deshacer', ultimo.pid, ultimoTurno.nombre);
+      });
+      $$('[data-ing-voto]').forEach((b) => (b.onclick = () => abrirVotacion(b.dataset.ingVoto)));
+      $('#ingReiniciar').onclick = async () => {
+        if (!confirm('¿Reiniciar el orden de ingreso? Se perderá el registro de quién ya ingresó.')) return;
+        if (!confirm('Confirma otra vez: el recorrido volverá al Ciclo 1 desde el primer turno.')) return;
+        ingresoOcupado = true; pintarIngreso();
+        try { await iniciarIngreso(db, planPropuesto().turnos, ingreso); toast('Orden de ingreso reiniciado.'); }
+        catch (e) { toast(mensajeError(e), 'error'); }
+        finally { ingresoOcupado = false; pintarIngreso(); }
+      };
     }
 
     // Reloj en vivo del panel (solo actualiza el número y la barra)
     setInterval(() => {
-      if (!pas?.activa || !$('#pasReloj')) return;
+      if (!pas?.activa || !$('#pasReloj') || !relojCalibrado()) return;
       const r = restanteDe(pas, pasRecibido);
-      const total = duracionPara(partDe(pas.orden[pas.indice]), pas) || 1;
+      const total = pas.duracionActual || duracionPara(partDe(pas.orden[pas.indice]), pas) || 1;
       $('#pasReloj').textContent = fmtReloj(r);
-      $('#pasBarra').style.width = `${Math.min(100, (1 - r / total) * 100)}%`;
+      $('#pasBarra').style.width = `${Math.max(0, Math.min(100, (1 - r / total) * 100))}%`;
     }, 250);
 
     function pintarVotacion(filas) {
-      const conf = confirmadas();
+
       const abierta = votacion.categoria;
       $('#votacionPublico').innerHTML = `
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div><h2 class="font-display text-2xl">Votación del público</h2>
-            <a href="prueba-carga.html" class="text-xs underline text-white/50 hover:text-oro2">🧪 Prueba de carga</a></div>
-          ${abierta ? `<span class="badge badge-vivo pulso">Abierta: ${categoria(abierta).nombre}</span>` : '<span class="badge badge-pendiente">Cerrada</span>'}
+            </div>
+          ${abierta ? `<span class="badge badge-vivo pulso">Abierta: ${esc(categoria(abierta).nombre)}</span>` : '<span class="badge badge-pendiente">Cerrada</span>'}
         </div>
         <div class="grid md:grid-cols-3 gap-4 mt-5">
           ${CATEGORIAS.map((c) => {
-            const cand = filas.filter((r) => r.categoria === c.id && conf.has(r.carreraId)).sort((a, b) => b.votos - a.votos);
+            const cand = filas.filter((r) => r.categoria === c.id).sort((a, b) => b.votos - a.votos);
             const total = votos.filter((v) => v.categoria === c.id).length;
             const max = Math.max(1, ...cand.map((r) => r.votos));
             const esta = abierta === c.id;
@@ -496,24 +645,19 @@
                   <div class="barra !h-1 mt-0.5"><span style="width:${(r.votos / max) * 100}%"></span></div></div>`).join('') || '<p class="text-xs text-white/40">Sin participantes confirmados</p>'}
               </div>
               ${esta ? `<button data-cerrar="${c.id}" class="btn btn-peligro btn-sm w-full mt-4">■ Cerrar votación</button>`
-                : `<button data-abrir="${c.id}" class="btn btn-oro btn-sm w-full mt-4" ${!cand.length || abriendo ? 'disabled' : ''}>${abriendo === c.id ? 'Preparando…' : '🗳 Abrir votación'}</button>`}
-              ${total ? `<button data-reiniciar="${c.id}" class="block mx-auto mt-2 text-[11px] text-white/40 hover:text-[#ff8da1] underline">Borrar votos de prueba</button>` : ''}
+                : `<button data-abrir="${c.id}" class="btn btn-oro btn-sm w-full mt-4" ${!cand.length || abriendo || evento.resultadosCerrados ? 'disabled' : ''}>${abriendo === c.id ? 'Preparando…' : '🗳 Abrir votación'}</button>`}
             </div>`;
           }).join('')}
         </div>`;
       $$('[data-abrir]').forEach((b) => (b.onclick = () => abrirVotacion(b.dataset.abrir)));
       $$('[data-cerrar]').forEach((b) => (b.onclick = () => {
         if (!confirm('¿Cerrar la votación? El público ya no podrá votar en esta categoría.')) return;
-        setDoc(refVotacion, { categoria: null, candidatos: [], cerrada: serverTimestamp() }).catch((e) => toast(mensajeError(e), 'error'));
-      }));
-      $$('[data-reiniciar]').forEach((b) => (b.onclick = async () => {
-        const cat = b.dataset.reiniciar;
-        if (!confirm(`¿BORRAR todos los votos del público de ${categoria(cat).nombre}? Úsalo solo para pruebas.`)) return;
-        const docs = (await getDocs(query(collection(db, 'votosCategoria'), where('categoria', '==', cat)))).docs;
-        for (let i = 0; i < docs.length; i += 450) { // los lotes admiten máx. 500 operaciones
-          const lote = writeBatch(db); docs.slice(i, i + 450).forEach((d) => lote.delete(d.ref)); await lote.commit();
-        }
-        toast(`${docs.length} votos borrados.`);
+        const ronda = votacion.ronda || null;
+        runTransaction(db, async (tx) => {
+          const actual = (await tx.get(refVotacion)).data();
+          if (!actual?.categoria || (actual.ronda || null) !== ronda) throw new Error('La votación cambió en otra sesión.');
+          tx.set(refVotacion, { categoria: null, candidatos: [], ids: [], cerrada: serverTimestamp() });
+        }).catch(err);
       }));
     }
 
@@ -521,11 +665,12 @@
      * Abre la votación de una categoría: publica en config/votacion la lista de
      * candidatos CON miniaturas (160 px). Así cada celular descarga todo en UNA lectura.
      */
-    async function abrirVotacion(cat, sinPreguntar = false) {
-      if (!sinPreguntar && votacion.categoria && votacion.categoria !== cat && !confirm(`Se cerrará la votación de ${categoria(votacion.categoria).nombre}. ¿Continuar?`)) return;
+    async function abrirVotacion(cat) {
+      if (votacion.categoria && votacion.categoria !== cat && !confirm(`Se cerrará la votación de ${categoria(votacion.categoria).nombre}. ¿Continuar?`)) return;
+      if (!confirmarPadron()) return;
       abriendo = cat; pintarControl();
       try {
-        const n = await abrirVotacionCategoria(db, cat, participantes, confirmadas());
+        const n = await abrirVotacionCategoria(db, cat, votacion.ronda || null);
         toast(`Votación abierta: ${categoria(cat).nombre} (${n} candidatos)`);
       } catch (e) { toast(mensajeError(e), 'error'); }
       abriendo = null; pintarControl();
@@ -536,42 +681,52 @@
       const ext = (ficha.nombre.match(/\.[a-z0-9]{2,4}$/i) || ['.mp3'])[0];
       return `${p.carrera} - ${p.nombre}${ext}`.replace(/[\\/:*?"<>|]/g, '');
     };
+    function liberarAudio(el) {
+      el.pause();
+      if (el.src.startsWith('blob:')) URL.revokeObjectURL(el.src);
+      el.removeAttribute('src');
+      el.load();
+    }
+    let modalSolicitud = 0;
     function activarPistas(cont) {
       cont.querySelectorAll('[data-pista]').forEach((b) => (b.onclick = async () => {
         const p = participantes.find((x) => x.id === b.dataset.pista);
         $('#mpTitulo').textContent = p?.nombre || '';
         $('#mpArchivo').textContent = 'Descargando…';
-        $('#mpAudio').removeAttribute('src');
+        const solicitud = ++modalSolicitud;
+        liberarAudio($('#mpAudio'));
+        $('#mpBajar').removeAttribute('href');
         $('#modalPista').classList.remove('hidden');
         try {
-          const r = await descargarPista(b.dataset.pista, (x) => ($('#mpArchivo').textContent = `Descargando… ${Math.round(x * 100)} %`));
+          const r = await descargarPista(b.dataset.pista, (x) => { if (modalSolicitud === solicitud) $('#mpArchivo').textContent = `Descargando… ${Math.round(x * 100)} %`; }, p?.pistaVersion);
+          if (modalSolicitud !== solicitud) { URL.revokeObjectURL(r.url); return; }
           $('#mpArchivo').textContent = r.nombre;
           $('#mpAudio').src = r.url;
           $('#mpBajar').href = r.url; $('#mpBajar').download = nombreArchivo(p, r);
-        } catch (e) { $('#mpArchivo').textContent = e.message || mensajeError(e); }
+        } catch (e) { if (modalSolicitud === solicitud) $('#mpArchivo').textContent = e.message || mensajeError(e); }
       }));
     }
-    $('#mpCerrar').onclick = () => { $('#mpAudio').pause(); $('#modalPista').classList.add('hidden'); };
+    $('#mpCerrar').onclick = () => { modalSolicitud++; liberarAudio($('#mpAudio')); $('#mpBajar').removeAttribute('href'); $('#modalPista').classList.add('hidden'); };
 
     // Reproductor del participante en escena: solo cambia cuando cambia quién está en escena
-    let repPid = null;
+    let repPid = null, repVersion;
     function actualizarReproductor() {
       const p = participantes.find((x) => x.id === evento.enEscena);
       const box = $('#reproductorEscena');
-      if (!p?.tienePista) { box.classList.add('hidden'); if (repPid) { $('#repAudio').pause(); repPid = null; } return; }
+      if (!p?.tienePista) { box.classList.add('hidden'); if (repPid) { liberarAudio($('#repAudio')); repPid = null; } return; }
       box.classList.remove('hidden');
-      if (repPid === p.id) return;
-      repPid = p.id;
-      $('#repAudio').pause(); $('#repAudio').removeAttribute('src'); $('#repAudio').classList.add('hidden');
+      if (repPid === p.id && repVersion === p.pistaVersion) return;
+      repPid = p.id; repVersion = p.pistaVersion;
+      liberarAudio($('#repAudio')); $('#repAudio').classList.add('hidden');
       $('#repNombre').textContent = `${p.nombre} · ${p.pistaNombre || ''}`;
       $('#repCargar').classList.remove('hidden'); $('#repCargar').disabled = false; $('#repCargar').textContent = '▶ Cargar pista';
     }
     $('#repCargar').onclick = async () => {
-      const pid = repPid; if (!pid) return;
+      const pid = repPid, version = repVersion; if (!pid) return;
       $('#repCargar').disabled = true;
       try {
-        const r = await descargarPista(pid, (x) => ($('#repCargar').textContent = `${Math.round(x * 100)} %`));
-        if (repPid !== pid) return;
+        const r = await descargarPista(pid, (x) => ($('#repCargar').textContent = `${Math.round(x * 100)} %`), version);
+        if (repPid !== pid || repVersion !== version) { URL.revokeObjectURL(r.url); return; }
         $('#repAudio').src = r.url; $('#repAudio').classList.remove('hidden'); $('#repCargar').classList.add('hidden');
         $('#repAudio').play().catch(() => {});
       } catch (e) { toast(e.message || mensajeError(e), 'error'); $('#repCargar').disabled = false; $('#repCargar').textContent = '▶ Cargar pista'; }
@@ -579,8 +734,8 @@
 
     // ZIP con todas las pistas, ordenadas por categoría y carrera
     $('#zipPistas').onclick = async () => {
-      const conf = confirmadas();
-      const lista = participantes.filter((p) => p.tienePista && conf.has(p.carreraId))
+
+      const lista = elegibles().filter((p) => p.tienePista)
         .sort((a, b) => CATEGORIAS.findIndex((c) => c.id === a.categoria) - CATEGORIAS.findIndex((c) => c.id === b.categoria) || a.carrera.localeCompare(b.carrera) || a.slot - b.slot);
       if (!lista.length) return toast('No hay pistas subidas de carreras confirmadas.', 'info');
       const btn = $('#zipPistas'); btn.disabled = true;
@@ -590,13 +745,13 @@
         for (let i = 0; i < lista.length; i++) {
           const p = lista[i];
           $('#zipEstado').textContent = `Descargando ${i + 1} de ${lista.length}: ${p.nombre}…`;
-          const r = await descargarPista(p.id);
+          const r = await descargarPista(p.id, undefined, p.pistaVersion, false);
           const ci = CATEGORIAS.findIndex((c) => c.id === p.categoria) + 1;
           zip.file(`${ci} - ${categoria(p.categoria).nombre}/${String(i + 1).padStart(2, '0')} - ${nombreArchivo(p, r)}`, r.blob);
         }
         $('#zipEstado').textContent = 'Armando el ZIP…';
         const blob = await zip.generateAsync({ type: 'blob' });
-        const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'pistas-sfw2026.zip'; a.click();
+        const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'pistas-sfw2026.zip'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
         $('#zipEstado').textContent = `✓ ${lista.length} pistas descargadas.`;
       } catch (e) { $('#zipEstado').textContent = ''; toast(e.message || mensajeError(e), 'error'); }
       btn.disabled = false;
@@ -627,32 +782,32 @@
       const lista = inscripciones.filter((i) => filtroInsc === 'todas' || i.estado === filtroInsc)
         .sort((a, b) => (b.fechaRegistro?.seconds || 0) - (a.fechaRegistro?.seconds || 0));
       $('#listaInsc').innerHTML = lista.length ? lista.map((i) => {
-        const ps = participantes.filter((p) => p.carreraId === i.id);
+        const ps = participantes.filter((p) => participanteActivo(p, i));
         return `<article class="card p-5">
           <div class="flex items-start justify-between gap-3">
             <div class="min-w-0"><h3 class="font-display text-xl truncate">${esc(i.carrera)}</h3>
               <p class="text-sm text-white/55 truncate">${esc(i.agrupacion)}</p></div>
-            <span class="badge badge-${i.estado} shrink-0">${esc(i.estado)}</span>
+            <span class="badge badge-${['pendiente', 'confirmado', 'rechazado'].includes(i.estado) ? i.estado : 'pendiente'} shrink-0">${esc(i.estado)}</span>
           </div>
           <div class="text-xs text-white/55 mt-3 space-y-0.5">
             <p><b class="text-oro2">${esc(i.codigo)}</b> · ${fmtFecha(i.fechaRegistro)}</p>
             <p>Delegado: ${esc(i.delegado)} · ${esc(i.email)} ${i.celular ? `· 📱 ${esc(i.celular)}` : ''}</p>
-            ${i.driveUrl ? `<p><a href="${esc(i.driveUrl)}" target="_blank" rel="noopener" class="text-oro2 underline">📁 Material de la carrera</a></p>` : ''}
+            ${urlSegura(i.driveUrl) ? `<p><a href="${esc(urlSegura(i.driveUrl))}" target="_blank" rel="noopener" class="text-oro2 underline">📁 Material de la carrera</a></p>` : ''}
             ${i.motivo ? `<p class="text-[#ff9db0]">Motivo: ${esc(i.motivo)}</p>` : ''}
             ${i.editadoTrasConfirmar ? `<p class="text-amber-300 font-semibold">✎ El encargado hizo cambios después de confirmar
-              <button data-visto="${i.id}" class="ml-2 underline font-normal text-white/60">✓ Visto</button></p>` : ''}
+              <button data-visto="${esc(i.id)}" class="ml-2 underline font-normal text-white/60">✓ Visto</button></p>` : ''}
           </div>
           <div class="grid grid-cols-3 gap-2 mt-4">
             ${CATEGORIAS.map((c) => `<div class="min-w-0 rounded-lg bg-black/25 p-2"><p class="text-[11px] text-oro2">${c.icono} ${c.nombre}</p>
-              ${ps.filter((p) => p.categoria === c.id).map((p) => `<p class="text-xs truncate">${p.tieneFoto ? `<button data-foto="${p.id}" data-v="${p.fotoV || 0}" data-n="${esc(p.nombre)}">📷</button> ` : '⚠️ '}${p.tienePista ? `<button data-pista="${p.id}" data-n="${esc(p.nombre)}" title="Escuchar pista">🎵</button> ` : ''}${esc(p.nombre)}</p>`).join('') || '<p class="text-xs text-white/30">—</p>'}
+              ${ps.filter((p) => p.categoria === c.id).map((p) => `<p class="text-xs truncate">${p.tieneFoto ? `<button data-foto="${esc(p.id)}" data-v="${esc(p.fotoV || 0)}" data-n="${esc(p.nombre)}">📷</button> ` : '⚠️ '}${p.tienePista ? `<button data-pista="${esc(p.id)}" data-n="${esc(p.nombre)}" title="Escuchar pista">🎵</button> ` : ''}${esc(p.nombre)}</p>`).join('') || '<p class="text-xs text-white/30">—</p>'}
             </div>`).join('')}
           </div>
           <div class="flex flex-wrap gap-2 mt-4">
-            ${i.estado !== 'confirmado' ? `<button data-acc="confirmar" data-id="${i.id}" class="btn btn-oro btn-sm">✓ Confirmar</button>` : ''}
-            ${i.estado !== 'rechazado' ? `<button data-acc="rechazar" data-id="${i.id}" class="btn btn-ghost btn-sm">✕ Observar</button>` : ''}
-            ${i.estado !== 'pendiente' ? `<button data-acc="pendiente" data-id="${i.id}" class="btn btn-ghost btn-sm">↺ Pendiente</button>` : ''}
+            ${i.estado !== 'confirmado' ? `<button data-acc="confirmar" data-id="${esc(i.id)}" ${evento.padronFijado ? 'disabled' : ''} class="btn btn-oro btn-sm">✓ Confirmar</button>` : ''}
+            ${i.estado !== 'rechazado' ? `<button data-acc="rechazar" data-id="${esc(i.id)}" ${evento.padronFijado ? 'disabled' : ''} class="btn btn-ghost btn-sm">✕ Observar</button>` : ''}
+            ${i.estado !== 'pendiente' ? `<button data-acc="pendiente" data-id="${esc(i.id)}" ${evento.padronFijado ? 'disabled' : ''} class="btn btn-ghost btn-sm">↺ Pendiente</button>` : ''}
             <a href="panel.html?carrera=${encodeURIComponent(i.id)}" class="btn btn-ghost btn-sm">✎ Editar</a>
-            <button data-acc="eliminar" data-id="${i.id}" class="btn btn-peligro btn-sm ml-auto">🗑 Eliminar</button>
+            <button data-acc="eliminar" data-id="${esc(i.id)}" class="btn btn-peligro btn-sm ml-auto" ${evento.padronFijado ? 'disabled' : ''}>Retirar inscripción</button>
           </div>
         </article>`;
       }).join('') : `<p class="md:col-span-2 text-center text-white/45 py-10">No hay inscripciones en este estado.</p>`;
@@ -665,23 +820,22 @@
         const id = b.dataset.id, acc = b.dataset.acc;
         const ref = doc(db, 'inscripciones', id);
         try {
-          if (acc === 'confirmar') await updateDoc(ref, { estado: 'confirmado', motivo: '', revisado: serverTimestamp() });
-          if (acc === 'pendiente') await updateDoc(ref, { estado: 'pendiente', motivo: '' });
-          if (acc === 'rechazar') {
-            const motivo = prompt('Motivo de la observación:', '');
-            if (motivo === null) return;
-            await updateDoc(ref, { estado: 'rechazado', motivo, revisado: serverTimestamp() });
-          }
+          if (evento.padronFijado) return toast('El padrón está fijado y la elegibilidad ya no se puede cambiar.', 'error');
           if (acc === 'eliminar') {
-            if (!confirm('¿Eliminar la inscripción y sus participantes? La carrera quedará libre para inscribirse de nuevo.')) return;
-            const lote = writeBatch(db);
-            lote.delete(ref);
-            participantes.filter((p) => p.carreraId === id).forEach((p) => {
-              lote.delete(doc(db, 'participantes', p.id));
-              lote.delete(doc(db, 'fotos', p.id));
+            if (!confirm('¿Retirar la inscripción? La carrera quedará libre y el historial se conservará.')) return;
+            await sincronizarCatalogo((lote) => {
+              lote.delete(ref);
+              return inscripciones.filter((i) => i.id !== id);
             });
-            await lote.commit();
-            for (const p of participantes.filter((x) => x.carreraId === id && x.tienePista)) await borrarPista(p.id).catch(() => {});
+          } else {
+            const estado = { confirmar: 'confirmado', pendiente: 'pendiente', rechazar: 'rechazado' }[acc];
+            if (!estado) return;
+            const motivo = acc === 'rechazar' ? prompt('Motivo de la observación:', '') : '';
+            if (motivo === null) return;
+            await sincronizarCatalogo((lote) => {
+              lote.update(ref, { estado, motivo, revisado: serverTimestamp() });
+              return inscripciones.map((i) => i.id === id ? { ...i, estado } : i);
+            });
           }
           toast('Inscripción actualizada.');
         } catch (e) { toast(mensajeError(e), 'error'); }
@@ -748,7 +902,9 @@
           <p class="text-[11px] text-white/45 mt-2">Por seguridad, la contraseña solo se muestra ahora.</p>
         </div>`;
       box.classList.remove('hidden');
-      $('#btnCopiarCred').onclick = async () => { await navigator.clipboard.writeText(txt); toast('Copiado.'); };
+      $('#btnCopiarCred').onclick = async () => { try {
+      await navigator.clipboard.writeText(txt); toast('Copiado.');
+    } catch { toast('Selecciona el texto de las credenciales y cópialo manualmente.', 'info'); } };
     }
 
     function pintarUsuarios() {
@@ -769,10 +925,10 @@
           <span class="text-xl w-7 text-center">${ROLES[u.rol]?.[0] || '❔'}</span>
           <div class="flex-1 min-w-[11rem]"><p class="font-medium">${esc(u.nombre)} ${yo ? '<span class="badge badge-confirmado !text-[9px] !py-0.5 !px-2 ml-1">Tú</span>' : ''}</p>
             <p class="text-xs text-white/45 break-all">${esc(u.email)}</p></div>
-          ${u.rol === 'encargado' ? `<select data-carrera="${u.id}" class="input !w-auto !py-1.5 !text-sm max-w-[11rem]">
+          ${u.rol === 'encargado' ? `<select data-carrera="${esc(u.id)}" class="input !w-auto !py-1.5 !text-sm max-w-[11rem]">
               <option value="">Sin carrera</option>${listaCarreras().map((c) => `<option ${u.carrera === c ? 'selected' : ''} value="${esc(c)}">${esc(c)}</option>`).join('')}
             </select>` : ''}
-          <select data-uid="${u.id}" class="input !w-auto !py-1.5 !text-sm" ${yo ? 'disabled title="No puedes cambiar tu propio rol"' : ''}>
+          <select data-uid="${esc(u.id)}" class="input !w-auto !py-1.5 !text-sm" ${yo ? 'disabled title="No puedes cambiar tu propio rol"' : ''}>
             ${Object.keys(ROLES).map((r) => `<option value="${r}" ${u.rol === r ? 'selected' : ''}>${ROLES[r][1]}</option>`).join('')}
           </select>
           <button data-reset="${esc(u.email)}" class="btn btn-ghost btn-sm !px-3" title="Enviar correo para cambiar contraseña">📧</button>
@@ -800,12 +956,19 @@
     $('#btnCarreras').onclick = async () => {
       const lista = [...new Set($('#txtCarreras').value.split('\n').map((l) => l.trim()).filter(Boolean))];
       if (!lista.length) return toast('La lista no puede estar vacía.', 'error');
-      await cambiar({ carreras: lista }); toast(`Lista guardada (${lista.length} carreras).`);
+      const ids = lista.map(slug);
+      if (lista.some((c) => c.length < 3 || c.length > 80) || ids.some((id) => !id) || new Set(ids).size !== ids.length) {
+        return toast('Usa nombres de carrera válidos con identificadores distintos.', 'error');
+      }
+      try {
+        await setDoc(refEvento, { carreras: lista, ...idsCarreras(lista) }, { mergeFields: ['carreras', 'carrerasIds', 'carrerasNombres'] });
+        toast(`Lista guardada (${lista.length} carreras).`);
+      } catch (e) { toast(mensajeError(e), 'error'); }
     };
 
     // ---------------- EXPORTAR CSV ----------------
     const csv = (nombre, filas) => {
-      const txt = filas.map((f) => f.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
+      const txt = filas.map((f) => f.map(celdaCsv).join(',')).join('\r\n');
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob(['﻿' + txt], { type: 'text/csv;charset=utf-8' }));
       a.download = nombre; a.click();
@@ -813,54 +976,77 @@
     $('#csvInsc').onclick = () => csv('inscripciones-sfw2026.csv', [
       ['Código', 'Carrera', 'Agrupación', 'Delegado', 'Correo', 'Celular', 'Estado', 'Fecha', 'Categoría', 'Participante', 'Presentación', 'Drive'],
       ...inscripciones.flatMap((i) => {
-        const ps = participantes.filter((p) => p.carreraId === i.id);
+        const ps = participantes.filter((p) => participanteActivo(p, i));
         const base = [i.codigo, i.carrera, i.agrupacion, i.delegado, i.email, i.celular, i.estado, fmtFecha(i.fechaRegistro)];
         return ps.length ? ps.map((p) => [...base, categoria(p.categoria).nombre, p.nombre, p.presentacion, p.driveUrl]) : [base];
       }),
     ]);
     $('#csvRes').onclick = () => csv('resultados-sfw2026.csv', [
       ['Categoría', 'Puesto', 'Participante', 'Carrera', 'Prom. jurado', 'N° jurados', 'Puntaje público (0-10)', 'Votos del público', 'Nota final'],
-      ...CATEGORIAS.flatMap((c) => ranking().filter((r) => r.categoria === c.id)
-        .map((r, k) => [c.nombre, k + 1, r.nombre, r.carrera, fmtNum(r.juradoProm, 2), r.nJurado, fmtNum(r.publicoProm, 2), r.votos, fmtNum(r.final, 3)])),
+      ...CATEGORIAS.flatMap((c) => rankingPorCategoria()[c.id]
+        .map((r) => [c.nombre, r.empate ? `${r.puesto} (empate)` : r.puesto ?? 'Sin puntuación', r.nombre, r.carrera, fmtNum(r.juradoProm, 2), r.nJurado, fmtNum(r.publicoProm, 2), r.votos, fmtNum(r.final, 3)])),
     ]);
 
-    // ---------------- Resumen público del ranking ----------------
-    // Los celulares del público leen SOLO este documento (config/ranking) al pedir el ranking,
-    // en vez de escuchar todos los participantes. Se publica desde aquí, máx. cada 8 s.
-    // ⚠️ Mantén admin.html abierto durante la gala para que el ranking del público se actualice.
-    let tResumen = null, firmaResumen = '';
-    function programarResumen() { if (!tResumen) tResumen = setTimeout(publicarResumen, 8000); }
-    async function publicarResumen() {
-      tResumen = null;
-      const visible = evento.mostrarResultados === true;
-      const todos = ranking();
-      const porCategoria = visible ? Object.fromEntries(CATEGORIAS.map((c) => [c.id,
-        todos.filter((r) => r.categoria === c.id && r.final > 0).slice(0, 10).map((r) => ({
-          id: r.id, nombre: r.nombre, carrera: r.carrera, final: +r.final.toFixed(3),
-          juradoProm: +r.juradoProm.toFixed(2), nJurado: r.nJurado, publicoProm: +r.publicoProm.toFixed(2), votos: r.votos,
-        }))])) : {};
-      const firma = JSON.stringify(porCategoria);
-      if (firma === firmaResumen) return;
-      firmaResumen = firma;
-      await setDoc(doc(db, 'config', 'ranking'), { porCategoria, visible, actualizado: serverTimestamp() })
-        .catch((e) => console.error('resumen', e));
+    const cargadas = new Set();
+    const refCatalogo = doc(db, 'config', 'catalogo');
+    const refOcupacion = doc(db, 'config', 'ocupacion');
+
+    function proyecciones(inscs, personas) {
+      const carreras = inscs.filter((i) => i.estado === 'confirmado')
+        .map(({ id, carrera, agrupacion }) => ({ id, carrera, agrupacion }));
+      return {
+        catalogo: { carreras, participantes: participantesElegibles(inscs, personas)
+          .map(({ id, carreraId, carrera, categoria, nombre, presentacion, tieneFoto, fotoV }) =>
+            ({ id, carreraId, carrera, categoria, nombre, presentacion: presentacion || '', tieneFoto: !!tieneFoto, fotoV: Number(fotoV) || 0 })) },
+        ocupacion: { carreras: Object.fromEntries(inscs.map(({ id, estado }) => [id, estado])) },
+      };
     }
 
-    // ---------------- Tiempo real ----------------
-    const repintar = () => { pintarTabs(); pintarControl(); pintarInscripciones(); programarResumen(); };
+    let publicacion = Promise.resolve(), firma = '';
+    function sincronizarCatalogo(transformar = null) {
+      const tarea = publicacion.then(async () => {
+        if (!cargadas.has('inscripciones') || !cargadas.has('participantes')) {
+          if (transformar) throw new Error('Espera a que se carguen las inscripciones y los participantes.');
+          return;
+        }
+        const lote = writeBatch(db);
+        const inscs = transformar ? transformar(lote) : inscripciones;
+        const { catalogo, ocupacion } = proyecciones(inscs, participantes);
+        const nueva = JSON.stringify([catalogo, ocupacion]);
+        if (!transformar && nueva === firma) return;
+        lote.set(refCatalogo, catalogo);
+        lote.set(refOcupacion, ocupacion);
+        await lote.commit();
+        firma = nueva;
+      });
+      publicacion = tarea.catch(() => {});
+      return tarea;
+    }
+
+    publicarConteoVotos(db, () => votacion);
+
+    const err = (e) => toast(mensajeError(e), 'error');
+    const repintar = () => { pintarTabs(); pintarControl(); pintarInscripciones(); sincronizarCatalogo().catch(err); };
     escucharEvento((ev) => {
       evento = ev;
       if (!carrerasCargadas) { $('#txtCarreras').value = (ev.carreras || CARRERAS_DEFAULT).join('\n'); carrerasCargadas = true; }
-      pintarControl(); pintarUsuarios(); programarResumen();
+      pintarControl(); pintarUsuarios(); pintarInscripciones();
     });
-    const err = (e) => toast(mensajeError(e), 'error');
-    onSnapshot(collection(db, 'inscripciones'), (s) => { inscripciones = s.docs.map((d) => ({ id: d.id, ...d.data() })); repintar(); }, err);
-    onSnapshot(collection(db, 'participantes'), (s) => { participantes = s.docs.map((d) => ({ id: d.id, ...d.data() })); repintar(); }, err);
-    onSnapshot(collection(db, 'calificaciones'), (s) => { calificaciones = s.docs.map((d) => d.data()); pintarControl(); programarResumen(); }, err);
-    onSnapshot(collection(db, 'votosCategoria'), (s) => { votos = s.docs.map((d) => d.data()); pintarControl(); programarResumen(); }, err);
-    onSnapshot(refPas, (s) => { pas = s.exists() ? s.data() : null; pasRecibido = Date.now(); programarMotor(); pintarPasarela(); }, err);
+    onSnapshot(collection(db, 'inscripciones'), (s) => { inscripciones = s.docs.map((d) => ({ ...d.data(), id: d.id })); cargadas.add('inscripciones'); repintar(); }, err);
+    onSnapshot(collection(db, 'participantes'), (s) => { participantes = s.docs.map((d) => ({ ...d.data(), id: d.id })); cargadas.add('participantes'); repintar(); }, err);
+    let cuadroControl;
+    const refrescarControl = () => { if (!cuadroControl) cuadroControl = requestAnimationFrame(() => {
+      cuadroControl = null; pintarControl();
+    }); };
+    onSnapshot(collection(db, 'calificaciones'), (s) => { calificaciones = s.docs.map((d) => d.data()); cargadas.add('calificaciones'); refrescarControl(); }, err);
+    onSnapshot(collection(db, 'votosCategoria'), (s) => { votos = s.docs.map((d) => d.data()); cargadas.add('votosCategoria'); refrescarControl(); }, err);
+    escucharDatos(refPas, 'pasarela', (s) => { pas = s.exists() ? s.data() : null; pasRecibido = ahoraServidor(); pasErrorAudio = false; programarMotor(); pintarPasarela(); }, { soloServidor: true });
+    escucharDatos(refIngreso(db), 'orden de ingreso', (s) => {
+      ingreso = s.exists() ? s.data() : null; ingresoCargado = true; pintarControl();
+    }, { soloServidor: true });
     onSnapshot(refVotacion, (s) => { votacion = { categoria: null, candidatos: [], ...(s.exists() ? s.data() : {}) }; pintarControl(); }, err);
     onSnapshot(collection(db, 'usuarios'), (s) => { usuarios = s.docs.map((d) => ({ id: d.id, ...d.data() })); pintarUsuarios(); }, err);
+    onSnapshot(refResultados(db), (s) => { oficial = s.data() || null; pintarControl(); }, err);
     pintarTabs();
   </script>
 </body>

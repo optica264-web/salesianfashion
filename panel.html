@@ -137,10 +137,10 @@
 
   <script type="module">
     window.__paginaLista = true; // solo se ejecuta si todos los archivos importados cargaron bien
-    import { montarNavbar, CATEGORIAS, CUPOS_POR_CATEGORIA, TOTAL_CUPOS, CARRERAS_DEFAULT, $, $$, esc, slug, codigoRegistro, categoria, fmtFecha, urlValida, toast, comprimirImagen, iniciales, fmtTamano, fmtDuracion, duracionAudio } from './js/ui.js';
-    import { db, CONFIG_LISTO, requiereRol, escucharEvento, salir, mensajeError, EVENTO_DEFAULT, subirPista, borrarPista, PISTA_MAX_BYTES, motivoFalloPista } from './js/core.js';
+    import { idAleatorio, montarNavbar, CATEGORIAS, CUPOS_POR_CATEGORIA, TOTAL_CUPOS, CARRERAS_DEFAULT, $, $$, esc, slug, codigoRegistro, categoria, fmtFecha, urlValida, imagenJpeg, participanteActivo, toast, comprimirImagen, iniciales, fmtTamano, fmtDuracion, duracionAudio } from './js/ui.js';
+    import { db, CONFIG_LISTO, requiereRol, escucharEvento, salir, mensajeError, EVENTO_DEFAULT, subirPista, PISTA_MAX_BYTES, motivoFalloPista } from './js/core.js';
     import { polvoDorado, explosionConfeti } from './js/fx.js';
-    import { collection, doc, query, where, onSnapshot, runTransaction, serverTimestamp, updateDoc }
+    import { collection, doc, query, where, onSnapshot, runTransaction, serverTimestamp }
       from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 
     polvoDorado($('#fx'), { cantidad: 35, reflectores: false });
@@ -158,6 +158,9 @@
     // ---------------- Estado local ----------------
     let evento = { ...EVENTO_DEFAULT };
     let inscripcion = null;          // la inscripción de este encargado
+    let todosParticipantes = [];
+    const filtrarCupos = () => { misParticipantes = todosParticipantes.filter((p) => participanteActivo(p, inscripcion)); };
+    let participantesFormulario = [];
     let misParticipantes = [];       // sus participantes
     let fotosMias = {};              // participanteId -> foto guardada (dataURL)
     let fotosNuevas = {};            // "categoria_slot" -> foto elegida en el formulario
@@ -177,7 +180,7 @@
       if (seleccion && !lista.includes(seleccion)) lista.push(seleccion);
       sel.innerHTML = `<option value="">Selecciona tu carrera…</option>` + lista.map((c) => {
         const est = ocupadas.get(slug(c));
-        const bloqueada = modo === 'nuevo' && est && est !== 'rechazado';
+        const bloqueada = modo === 'nuevo' && est && !(est === 'rechazado' && inscripcion?.id === slug(c));
         return `<option value="${esc(c)}" ${bloqueada ? 'disabled' : ''} ${c === seleccion ? 'selected' : ''}>${esc(c)}${bloqueada ? ' — ya inscrita' : ''}</option>`;
       }).join('') + (modo === 'nuevo' ? `<option value="__otra__">Otra carrera…</option>` : '');
       sel.disabled = modo === 'editar' || (modo === 'nuevo' && !!perfil.carrera); // carrera asignada por el admin
@@ -198,19 +201,20 @@
               const p = prev[`${c.id}_${n}`] || {};
               const k = `${c.id}_${n}`;
               return `<div class="min-w-0 rounded-xl border border-white/10 p-3.5 sm:p-4 space-y-3 bg-noche/60">
-                <p class="text-[11px] font-semibold tracking-widest text-white/45">PARTICIPANTE ${n}</p>
+                <p class="text-[11px] font-semibold tracking-widest text-white/45">PARTICIPANTE ${n} · INGRESA EN EL CICLO ${n}</p>
                 <div class="flex gap-3 items-start">
                   <label for="${k}_foto" id="${k}_prev" class="relative shrink-0 w-24 h-32 rounded-xl border-2 border-dashed border-oro/40 grid place-items-center overflow-hidden cursor-pointer bg-black/30 hover:border-oro transition"></label>
-                  <input id="${k}_foto" data-k="${k}" type="file" accept="image/*" class="hidden foto-input">
+                  <input id="${k}_foto" data-k="${k}" type="file" accept="image/*" class="hidden foto-input" ${evento.padronFijado ? 'disabled' : ''}>
                   <div class="flex-1 min-w-0 space-y-3">
                     <div><label class="label" for="${k}_nombre">Nombre del participante</label>
-                      <input id="${k}_nombre" data-k="${k}" data-f="nombre" class="input slot" maxlength="80" placeholder="Nombre y apellido" value="${esc(p.nombre)}"></div>
+                      <input id="${k}_nombre" data-k="${k}" data-f="nombre" class="input slot" ${p.id && evento.padronFijado ? 'readonly' : ''} maxlength="80" placeholder="Nombre y apellido" value="${esc(p.nombre)}"></div>
                     <div><label class="label" for="${k}_presentacion">Presentación</label>
                       <input id="${k}_presentacion" data-k="${k}" data-f="presentacion" class="input slot" maxlength="80" placeholder="Ej. «Reina del Altiplano»" value="${esc(p.presentacion)}"></div>
                   </div>
                 </div>
                 <div><p class="label">Pista musical</p>
                   <label for="${k}_pista" id="${k}_pistaBox" class="flex items-center gap-3 rounded-xl border border-dashed border-oro/40 px-3 py-2.5 cursor-pointer hover:border-oro transition min-h-[3.25rem]"></label>
+                  ${p.id && evento.padronFijado !== true ? `<label class="flex gap-2 items-center text-xs text-white/65"><input type="checkbox" id="${k}_reemplazar" class="check"> Es otra persona (requiere foto nueva)</label>` : ''}
                   <input id="${k}_pista" data-k="${k}" type="file" accept="audio/*,.mp3,.m4a,.wav,.ogg" class="hidden pista-input"></div>
               </div>`;
             }).join('')}
@@ -248,7 +252,7 @@
     function pintarPistaBox(k, previo = null) {
       const box = $(`#${k}_pistaBox`);
       if (!box) return;
-      previo ||= modo === 'editar' ? misParticipantes.find((p) => `${p.categoria}_${p.slot}` === k) : null;
+      previo ||= modo === 'editar' ? participantesFormulario.find((p) => `${p.categoria}_${p.slot}` === k) : null;
       const nueva = pistasNuevas[k];
       if (nueva) {
         box.classList.replace('border-dashed', 'border-solid');
@@ -268,6 +272,7 @@
     }
 
     function ponerPreview(k, src, guardadaSinCargar = false) {
+      src = imagenJpeg(src);
       const el = $(`#${k}_prev`);
       if (src) {
         el.className = el.className.replace('border-dashed', 'border-solid');
@@ -302,10 +307,11 @@
       fotosNuevas = {}; pistasNuevas = {};
       $('#otraCarrera').classList.add('hidden');
       pintarSelector(base?.carrera || (m === 'nuevo' ? perfil.carrera : '') || '');
-      pintarSlots(m === 'editar' ? misParticipantes : []);
+      participantesFormulario = m === 'editar' ? [...misParticipantes] : [];
+      pintarSlots(participantesFormulario);
       $('#btnCancelar').classList.toggle('hidden', !inscripcion);
       $('#btnEnviar').textContent = m === 'editar' ? 'Guardar cambios' : 'Enviar inscripción oficial';
-      const cerradas = m === 'nuevo' && evento.inscripcionesAbiertas === false;
+      const cerradas = m === 'nuevo' && (evento.padronFijado || evento.inscripcionesAbiertas === false);
       $('#avisoCerradas').classList.toggle('hidden', !cerradas);
       $('#btnEnviar').disabled = cerradas;
       vistas('fInsc');
@@ -325,111 +331,111 @@
         driveUrl: $('#inDrive').value.trim(),
         participantes: [],
       };
-      if (modo === 'nuevo' && carrera.length < 3) throw new Error('Selecciona o escribe la carrera.');
-      if (datos.agrupacion.length < 3) throw new Error('Escribe el nombre de la agrupación o representante.');
-      if (datos.delegado.length < 3) throw new Error('Escribe el nombre del delegado responsable.');
-      if (datos.driveUrl && !urlValida(datos.driveUrl)) throw new Error('El enlace de material no es una URL válida.');
+      if (modo === 'nuevo' && (carrera.length < 3 || !slug(carrera))) throw new Error('Selecciona o escribe la carrera.');
+      if (datos.agrupacion.length < 3 || datos.agrupacion.length > 80) throw new Error('Escribe el nombre de la agrupación o representante.');
+      if (datos.delegado.length < 3 || datos.delegado.length > 80) throw new Error('Escribe el nombre del delegado responsable.');
+      if (datos.driveUrl && !urlValida(datos.driveUrl)) throw new Error('El enlace de material no es una URL HTTPS válida.');
 
       for (const c of CATEGORIAS) for (let n = 1; n <= CUPOS_POR_CATEGORIA; n++) {
         const v = (f) => $(`#${c.id}_${n}_${f}`).value.trim();
         const nombre = v('nombre'), presentacion = v('presentacion');
         if (!nombre && (presentacion || pistasNuevas[`${c.id}_${n}`])) throw new Error(`Falta el nombre del participante ${n} en ${c.nombre}.`);
         if (!nombre) continue;
+        if (nombre.length < 2 || nombre.length > 80 || presentacion.length > 80) throw new Error('Revisa el nombre y la presentación de los participantes.');
         const k = `${c.id}_${n}`;
-        const previo = modo === 'editar' ? misParticipantes.find((p) => p.categoria === c.id && p.slot === n) : null;
-        if (!fotosNuevas[k] && !previo?.tieneFoto) throw new Error(`Falta la foto de ${nombre} (${c.nombre}).`);
-        datos.participantes.push({ categoria: c.id, slot: n, nombre, presentacion, foto: fotosNuevas[k] || null, pista: pistasNuevas[k] || null });
+        const previo = modo === 'editar' ? participantesFormulario.find((p) => p.categoria === c.id && p.slot === n) : null;
+        const reemplazar = $(`#${k}_reemplazar`)?.checked === true;
+        if (!fotosNuevas[k] && (reemplazar || !previo?.tieneFoto)) throw new Error(`Falta la foto de ${nombre} (${c.nombre}).`);
+        datos.participantes.push({ idAnterior: previo?.id || null, reemplazar, categoria: c.id, slot: n, nombre, presentacion, foto: fotosNuevas[k] || null, pista: pistasNuevas[k] || null });
       }
       if (!datos.participantes.length) throw new Error('Registra al menos un participante.');
       if (!$('#chkAcepto').checked) throw new Error('Debes aceptar el reglamento de la Gala.');
       return datos;
     }
 
-    // ---------------- Guardar (transacción atómica) ----------------
-    /**
-     * Valida y guarda en una sola transacción:
-     *  1) Que la carrera no tenga ya un registro activo (ID del documento = carrera).
-     *  2) inscripciones/{carreraId} con estado "pendiente" y fechaRegistro.
-     *  3) participantes/{carreraId}_{categoria}_{1|2} (máx. 6, IDs fijos).
-     */
     async function guardar(datos) {
       const id = modo === 'nuevo' ? slug(datos.carrera) : inscripcion.id;
       const ref = doc(db, 'inscripciones', id);
-      const slotIds = CATEGORIAS.flatMap((c) => Array.from({ length: CUPOS_POR_CATEGORIA }, (_, i) => `${id}_${c.id}_${i + 1}`));
-      const base = {
-        agrupacion: datos.agrupacion, delegado: datos.delegado, celular: datos.celular,
-        driveUrl: datos.driveUrl, totalParticipantes: datos.participantes.length, aceptaReglamento: true,
-      };
-      let codigo, borrados = [];
-      await runTransaction(db, async (tx) => {
-        // 1) Lecturas (Firestore exige leer todo antes de escribir)
+      const slots = CATEGORIAS.flatMap((c) => [1, 2].map((n) => `${c.id}_${n}`));
+      const nuevosIds = Object.fromEntries(slots.map((k) =>
+        [k, `${id}_${k}_${idAleatorio().replaceAll('-', '')}`]));
+      return runTransaction(db, async (tx) => {
         const actual = await tx.get(ref);
-        const previos = await Promise.all(slotIds.map((s) => tx.get(doc(db, 'participantes', s))));
-        const nuevos = new Set(datos.participantes.map((p) => `${id}_${p.categoria}_${p.slot}`));
-        const aBorrar = previos.filter((s) => s.exists() && !nuevos.has(s.id));
-        const fotosABorrar = await Promise.all(aBorrar.map((s) => tx.get(doc(db, 'fotos', s.id))));
-
-        // 2) Validación de doble inscripción
-        if (modo === 'nuevo') {
-          if (actual.exists() && actual.data().estado !== 'rechazado') {
-            throw Object.assign(new Error(`${datos.carrera} ya tiene una inscripción activa.`), { code: 'ya-inscrita' });
+        const ant = actual.data();
+        if (modo === 'nuevo' && ant && ant.estado !== 'rechazado') {
+          throw new Error(`${datos.carrera} ya tiene una inscripción activa.`);
+        }
+        if (modo === 'editar' && !['pendiente', 'confirmado'].includes(ant?.estado)) {
+          throw new Error('Esta inscripción ya no se puede editar.');
+        }
+        const previos = ant ? await Promise.all(slots.map(async (k) => {
+          const pid = ant.cupos ? ant.cupos[k] : `${id}_${k}`;
+          const d = pid ? await tx.get(doc(db, 'participantes', pid)) : null;
+          return [k, d?.exists() ? { ...d.data(), id: d.id } : null];
+        })) : [];
+        const porCupo = Object.fromEntries(previos);
+        const cupos = {};
+        const personas = datos.participantes.map((p) => {
+          const k = `${p.categoria}_${p.slot}`;
+          const anterior = porCupo[k];
+          if (modo === 'editar' && (anterior?.id || null) !== p.idAnterior) {
+            throw new Error('El cupo cambió en otra sesión. Vuelve a abrir el formulario.');
           }
+          const conservar = modo === 'editar' && !p.reemplazar && anterior;
+          const pid = conservar ? anterior.id : nuevosIds[k];
+          cupos[k] = pid;
+          return { ...p, pid, anterior: conservar || null };
+        });
+        const base = {
+          agrupacion: datos.agrupacion, delegado: datos.delegado, celular: datos.celular,
+          driveUrl: datos.driveUrl ? new URL(datos.driveUrl).href : '',
+          totalParticipantes: personas.length, aceptaReglamento: true,
+        };
+        const cambianCupos = slots.some((k) => (porCupo[k]?.id || null) !== (cupos[k] || null));
+        if (evento.padronFijado && cambianCupos) throw new Error('El padrón de participantes ya está fijado.');
+        let codigo = ant?.codigo;
+        if (modo === 'nuevo') {
           codigo = codigoRegistro();
           tx.set(ref, {
-            ...base, carrera: datos.carrera, carreraId: id, codigo, estado: 'pendiente',
+            ...base, cupos, carrera: datos.carrera, carreraId: id, codigo, estado: 'pendiente',
             uid: user.uid, email: user.email, fechaRegistro: serverTimestamp(),
           });
         } else {
-          const est = actual.exists() ? actual.data().estado : null;
-          if (!['pendiente', 'confirmado'].includes(est)) throw new Error('Esta inscripción ya no se puede editar.');
-          if (evento.edicionAbierta === false && perfil.rol !== 'admin') throw new Error('La organización cerró la edición de participantes.');
-          codigo = actual.data().codigo;
           tx.update(ref, {
-            ...base, actualizado: serverTimestamp(),
-            // si ya estaba confirmada, se avisa a la organización que hubo cambios
-            ...(est === 'confirmado' && perfil.rol !== 'admin' ? { editadoTrasConfirmar: true } : {}),
+            ...base, ...(cambianCupos || ant.cupos ? { cupos } : {}), actualizado: serverTimestamp(),
+            ...(ant.estado === 'confirmado' && perfil.rol !== 'admin' ? { editadoTrasConfirmar: true } : {}),
           });
         }
-
-        // 3) Participantes quitados (y sus fotos)
-        aBorrar.forEach((s) => tx.delete(s.ref));
-        borrados = aBorrar.filter((s) => s.data().tienePista).map((s) => s.id);
-        fotosABorrar.forEach((f) => { if (f.exists()) tx.delete(f.ref); });
-
-        // 4) Participantes + fotos nuevas
-        datos.participantes.forEach((p) => {
-          const pid = `${id}_${p.categoria}_${p.slot}`;
-          const ant = previos.find((s) => s.id === pid);
-          const antData = ant?.exists() ? ant.data() : {};
-          if (p.foto) tx.set(doc(db, 'fotos', pid), { foto: p.foto, carreraId: id, actualizado: serverTimestamp() });
-          tx.set(doc(db, 'participantes', pid), {
-            categoria: p.categoria, slot: p.slot, nombre: p.nombre, presentacion: p.presentacion, driveUrl: antData.driveUrl || '',
-            tienePista: !!antData.tienePista, pistaNombre: antData.pistaNombre || '', pistaDuracion: antData.pistaDuracion || 0,
-            carreraId: id, carrera: modo === 'nuevo' ? datos.carrera : inscripcion.carrera,
-            tieneFoto: !!p.foto || !!antData.tieneFoto,
-            fotoV: p.foto ? Date.now() : (antData.fotoV || 0),   // versión: invalida la caché de fotos
-            votosPublico: 0, sumaPublico: 0, creado: serverTimestamp(),
+        for (const p of personas) {
+          const a = p.anterior;
+          if (p.foto) tx.set(doc(db, 'fotos', p.pid), { foto: p.foto, carreraId: id, actualizado: serverTimestamp() });
+          tx.set(doc(db, 'participantes', p.pid), {
+            categoria: p.categoria, slot: p.slot, nombre: p.nombre, presentacion: p.presentacion,
+            driveUrl: urlValida(a?.driveUrl) ? a.driveUrl : '',
+            tienePista: !!a?.tienePista, pistaNombre: a?.pistaNombre || '', pistaDuracion: a?.pistaDuracion || 0, ...(a?.pistaVersion ? { pistaVersion: a.pistaVersion } : {}),
+            carreraId: id, carrera: modo === 'nuevo' ? datos.carrera : ant.carrera,
+            tieneFoto: !!p.foto || !!a?.tieneFoto, fotoV: p.foto ? Date.now() : a?.fotoV || 0,
+            votosPublico: a?.votosPublico || 0, sumaPublico: a?.sumaPublico || 0,
+            creado: a?.creado || serverTimestamp(),
           });
-        });
+        }
+        return { codigo, id, personas };
       });
-      return { codigo, id, borrados };
     }
 
     // ---------------- Pistas: se suben DESPUÉS de guardar (no caben en la transacción) ----------------
-    async function procesarPistas(id, participantes, borrados) {
-      for (const pid of borrados) await borrarPista(pid).catch(() => {});
+    async function procesarPistas(id, participantes) {
       const conPista = participantes.filter((p) => p.pista);
       if (!conPista.length) return [];
       const fallos = [];
       const caja = $('#subiendo'); caja.classList.remove('hidden');
       for (let i = 0; i < conPista.length; i++) {
-        const p = conPista[i], pid = `${id}_${p.categoria}_${p.slot}`;
+        const p = conPista[i], { pid } = p;
         $('#subTxt').textContent = `Subiendo pista ${i + 1} de ${conPista.length}: ${p.nombre}`;
         try {
-          const ficha = await subirPista(pid, id, p.pista.file, p.pista.duracion, (x) => {
+          await subirPista(pid, id, p.pista.file, p.pista.duracion, (x) => {
             $('#subBarra').style.width = `${((i + x) / conPista.length) * 100}%`;
           });
-          await updateDoc(doc(db, 'participantes', pid), { tienePista: true, pistaNombre: ficha.nombre, pistaDuracion: ficha.duracion });
         } catch (e) {
           console.error('Fallo al subir pista', pid, e.etapa, e.code, e);
           fallos.push({ ...p, pid, motivo: motivoFalloPista(e), etapa: e.etapa });
@@ -450,8 +456,8 @@
           toast('Modo demostración: configura Firebase para guardar de verdad.', 'info');
         } else {
           const nuevo = modo === 'nuevo';
-          const { codigo, id, borrados } = await guardar(datos);
-          const fallos = await procesarPistas(id, datos.participantes, borrados);
+          const { codigo, id, personas } = await guardar(datos);
+          const fallos = await procesarPistas(id, personas);
           pistasPendientes = fallos.map((f) => ({ ...f, carreraId: id }));
           if (fallos.length) toast(`Se guardó la inscripción, pero falló la pista de ${fallos.map((f) => f.nombre).join(', ')} (${fallos[0].motivo}). Puedes reintentar desde tu panel.`, 'error', 10000);
           if (fallos.length && inscripcion) pintarEstado();
@@ -462,13 +468,16 @@
           } else pintarEstado();
         }
       } catch (err) {
-        toast(err.code === 'ya-inscrita' ? err.message : mensajeError(err), 'error', 5000);
+        const mensaje = modo === 'nuevo' && err.code === 'permission-denied'
+          ? 'La inscripción no está autorizada. Revisa la carrera asignada y la disponibilidad con la organización.'
+          : mensajeError(err);
+        toast(mensaje, 'error', 5000);
       } finally { btn.disabled = false; btn.textContent = txt; }
     });
 
     // ---------------- Vista de estado ----------------
     const esAdminEditando = () => perfil.rol === 'admin' && !!carreraParam;
-    const puedeEditar = (i) => esAdminEditando() || (['pendiente', 'confirmado'].includes(i.estado) && evento.edicionAbierta !== false);
+    const puedeEditar = (i) => !evento.resultadosCerrados && ['pendiente', 'confirmado'].includes(i.estado) && (esAdminEditando() || evento.edicionAbierta !== false);
     function pintarEstado() {
       const i = inscripcion;
       const info = {
@@ -487,7 +496,7 @@
               <h2 class="font-display text-3xl mt-1">${esc(i.carrera)}</h2>
               <p class="text-white/60 text-sm">${esc(i.agrupacion)}</p>
             </div>
-            <span class="badge ${info[0]}">${info[1]}</span>
+            <span class="badge ${info[0]}">${esc(info[1])}</span>
           </div>
           <p class="text-white/70 text-sm mt-4">${info[2]}</p>
           ${i.motivo ? `<p class="mt-3 text-sm text-[#ff9db0]"><b>Motivo:</b> ${esc(i.motivo)}</p>` : ''}
@@ -533,14 +542,14 @@
       $('#btnReintentar')?.addEventListener('click', async (e) => {
         e.target.disabled = true;
         const lista = pistasPendientes; pistasPendientes = [];
-        const fallos = await procesarPistas(lista[0].carreraId, lista, []);
+        const fallos = await procesarPistas(lista[0].carreraId, lista);
         pistasPendientes = fallos.map((f) => ({ ...f, carreraId: lista[0].carreraId }));
         toast(fallos.length ? `Siguen fallando: ${fallos.map((f) => f.nombre).join(', ')} (${fallos[0].motivo})` : '¡Pistas subidas!', fallos.length ? 'error' : 'ok', 8000);
         pintarEstado();
       });
       $('#btnVerComp').onclick = () => mostrarComprobante(i, misParticipantes.map((p) => ({ ...p, fotoSrc: fotosMias[p.id] })));
       $('#btnEditar')?.addEventListener('click', () => abrirFormulario('editar', i));
-      $('#btnReinscribir')?.addEventListener('click', () => { inscripcion = null; abrirFormulario('nuevo', i); });
+      $('#btnReinscribir')?.addEventListener('click', () => { abrirFormulario('nuevo', i); });
       vistas('vEstado');
     }
 
@@ -602,33 +611,38 @@
         if (!$('#fInsc').classList.contains('hidden')) pintarSelector($('#selCarrera').value);
         else if (inscripcion) pintarEstado();
       });
-      // Todas las inscripciones (para bloquear carreras ya tomadas)
-      onSnapshot(collection(db, 'inscripciones'), (s) => {
-        ocupadas = new Map(s.docs.map((d) => [d.id, d.data().estado]));
+      onSnapshot(doc(db, 'config', 'ocupacion'), (s) => {
+        ocupadas = new Map(Object.entries(s.data()?.carreras || {}));
         if (modo === 'nuevo' && !$('#fInsc').classList.contains('hidden')) pintarSelector($('#selCarrera').value);
-      });
-      // La inscripción de este encargado (tiempo real: ve cuando lo confirman)
+      }, (e) => toast(mensajeError(e), 'error'));
+      const filtros = [where('uid', '==', user.uid)];
+      if (perfil.rol === 'encargado' && perfil.carrera) filtros.push(where('carrera', '==', perfil.carrera));
       const fuente = esAdminEditando()
-        ? query(collection(db, 'inscripciones'), where('carreraId', '==', carreraParam))
-        : query(collection(db, 'inscripciones'), where('uid', '==', user.uid));
+        ? doc(db, 'inscripciones', carreraParam)
+        : query(collection(db, 'inscripciones'), ...filtros);
       onSnapshot(fuente, (s) => {
-        if (s.empty) {
+        const d = esAdminEditando() ? (s.exists() ? s : null) : s.docs[0];
+        if (!d) {
           inscripcion = null;
+          offParticipantes?.(); offFotos?.();
+          todosParticipantes = []; misParticipantes = []; fotosMias = {};
           if (esAdminEditando()) { $('#vCargando').innerHTML = '<p class="card p-6 text-center text-white/60">No existe esa inscripción.</p>'; return; }
           if ($('#fInsc').classList.contains('hidden')) abrirFormulario('nuevo');
           return;
         }
-        const d = s.docs[0];
         const cambioDeCarrera = inscripcion?.id !== d.id;
-        inscripcion = { id: d.id, ...d.data() };
+        inscripcion = { ...d.data(), id: d.id };
+        if (cambioDeCarrera) todosParticipantes = [];
+        filtrarCupos();
         if (cambioDeCarrera) {
           offParticipantes?.(); offFotos?.();
           offFotos = onSnapshot(query(collection(db, 'fotos'), where('carreraId', '==', d.id)), (fs) => {
-            fotosMias = Object.fromEntries(fs.docs.map((x) => [x.id, x.data().foto]));
+            fotosMias = Object.fromEntries(fs.docs.map((x) => [x.id, imagenJpeg(x.data().foto)]));
             if ($('#fInsc').classList.contains('hidden')) pintarEstado();
           });
           offParticipantes = onSnapshot(query(collection(db, 'participantes'), where('carreraId', '==', d.id)), (ps) => {
-            misParticipantes = ps.docs.map((x) => ({ id: x.id, ...x.data() }));
+            todosParticipantes = ps.docs.map((x) => ({ ...x.data(), id: x.id }));
+            filtrarCupos();
             if ($('#fInsc').classList.contains('hidden')) pintarEstado();
           });
         }

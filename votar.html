@@ -25,7 +25,7 @@
 <!-- =============================================================
      VOTACIÓN DEL PÚBLICO (se abre desde el QR de la pantalla)
      - Al terminar cada categoría, la organización abre su votación
-       y cada persona elige a SU FAVORITO (1 voto por categoría).
+       y cada sesión autenticada elige a su favorito (1 voto por UID y categoría).
      - Puede cambiar su elección mientras la votación siga abierta.
      - Diseñada para cientos de celulares: escucha un solo documento
        liviano (config/votacion) y cada voto es independiente.
@@ -55,11 +55,11 @@
 
   <script type="module">
     window.__paginaLista = true; // solo se ejecuta si todos los archivos importados cargaron bien
-    import { montarNavbar, CATEGORIAS, $, $$, esc, categoria, toast, iniciales } from './js/ui.js';
-    import { auth, db, usuarioActual, mensajeError, escucharVotacion } from './js/core.js';
+    import { montarNavbar, CATEGORIAS, $, $$, esc, categoria, toast, iniciales, imagenJpeg } from './js/ui.js';
+    import { auth, db, mensajeError, escucharVotacion } from './js/core.js';
     import { polvoDorado, explosionConfeti } from './js/fx.js';
-    import { signInAnonymously } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
-    import { doc, getDoc, setDoc, serverTimestamp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+    import { onAuthStateChanged, signInAnonymously } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
+    import { doc, onSnapshot, runTransaction, serverTimestamp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 
     montarNavbar('votar.html');
     polvoDorado($('#fx'), { cantidad: 30 });
@@ -68,20 +68,32 @@
     let misVotos = {};            // categoria -> participanteId
     let seleccion = null, cambiando = false, enviando = false;
 
-    // ---------- Sesión anónima: cada dispositivo es un votante ----------
-    if (auth) {
-      try { const u = await usuarioActual(); uid = (u || (await signInAnonymously(auth)).user).uid; }
-      catch (e) { toast(mensajeError(e), 'error', 6000); }
+    // La suscripción sigue la sesión actual incluso si cambia en otra pestaña.
+    let dejarVotos = [], uidEpoch = 0;
+    const votosCargados = new Set();
+    function conectarVotante(u) {
+      const epoch = ++uidEpoch;
+      dejarVotos.forEach((off) => off());
+      dejarVotos = [];
+      uid = u?.uid || null;
+      votosCargados.clear();
+      $('#notaEnvio').classList.add('hidden');
+      misVotos = {}; seleccion = null; cambiando = false; enviando = false;
+      pintar();
+      if (!u) {
+        signInAnonymously(auth).catch((e) => toast(mensajeError(e), 'error', 6000));
+        return;
+      }
+      dejarVotos = CATEGORIAS.map(({ id }) => onSnapshot(
+        doc(db, 'votosCategoria', `${id}_${u.uid}`), { includeMetadataChanges: true }, (s) => {
+          if (epoch !== uidEpoch || s.metadata.hasPendingWrites || s.metadata.fromCache) return;
+          votosCargados.add(id);
+          if (s.exists()) misVotos[id] = s.data().participanteId;
+          else delete misVotos[id];
+          pintar();
+        }, (e) => { if (epoch === uidEpoch) toast(mensajeError(e), 'error'); },
+      ));
     }
-    // Mis votos anteriores (3 lecturas en total, una por categoría)
-    try { misVotos = JSON.parse(localStorage.getItem('sfw-votos') || '{}'); } catch {}
-    if (db && uid) {
-      await Promise.all(CATEGORIAS.map(async (c) => {
-        try { const s = await getDoc(doc(db, 'votosCategoria', `${c.id}_${uid}`)); if (s.exists()) misVotos[c.id] = s.data().participanteId; }
-        catch {}
-      }));
-    }
-    const guardarLocal = () => { try { localStorage.setItem('sfw-votos', JSON.stringify(misVotos)); } catch {} };
 
     // ---------- Indicadores "ya votaste" ----------
     function pintarMisVotos() {
@@ -92,8 +104,8 @@
       }).join('');
     }
 
-    const imgCand = (c, clases) => c.mini
-      ? `<img src="${c.mini}" alt="" class="${clases} object-cover">`
+    const imgCand = (c, clases) => imagenJpeg(c.mini)
+      ? `<img src="${imagenJpeg(c.mini)}" alt="" class="${clases} object-cover">`
       : `<div class="${clases} grid place-items-center font-display text-3xl text-oro/70 bg-oro/5">${esc(iniciales(c.nombre))}</div>`;
 
     // ---------- Zona principal ----------
@@ -138,7 +150,7 @@
         </div>
         <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
           ${cands.map((c) => `
-            <button data-id="${c.id}" class="cand text-left rounded-2xl p-2 border-2 transition ${seleccion === c.id ? 'border-oro bg-oro/15 shadow-[0_0_25px_rgba(212,175,55,.45)]' : 'border-white/10 bg-black/30'}">
+            <button data-id="${esc(c.id)}" class="cand text-left rounded-2xl p-2 border-2 transition ${seleccion === c.id ? 'border-oro bg-oro/15 shadow-[0_0_25px_rgba(212,175,55,.45)]' : 'border-white/10 bg-black/30'}">
               <div class="relative">${imgCand(c, 'w-full aspect-[3/4] rounded-xl')}
                 ${seleccion === c.id ? '<span class="absolute top-2 right-2 w-8 h-8 rounded-full bg-oro text-noche grid place-items-center font-bold">✓</span>' : ''}</div>
               <p class="font-semibold mt-2 leading-tight text-sm">${esc(c.nombre)}</p>
@@ -152,35 +164,47 @@
       const sel = cands.find((c) => c.id === seleccion);
       barra.classList.remove('hidden');
       const btn = $('#btnVotar');
-      btn.disabled = !sel || enviando;
+      btn.disabled = !sel || !uid || !votacion.ronda || !votosCargados.has(cat.id) || enviando;
       btn.textContent = enviando ? 'Enviando tu voto…' : sel ? `Votar por ${sel.nombre}` : 'Elige a tu favorito';
     }
 
     // ---------- Enviar voto ----------
     $('#btnVotar').onclick = async () => {
-      const cat = votacion.categoria, pid = seleccion;
-      if (!cat || !pid || enviando) return;
+      const { categoria: cat, ronda } = votacion, pid = seleccion;
+      const votante = uid, epoch = uidEpoch, visto = misVotos[cat] || null;
+      if (!cat || !pid || !ronda || !votosCargados.has(cat) || enviando) return;
       if (!db || !uid) return toast('Modo demostración: configura Firebase para votar.', 'info');
       enviando = true; pintar();
-      const aviso = setTimeout(() => $('#notaEnvio').classList.remove('hidden'), 6000);
+      const aviso = setTimeout(() => { if (epoch === uidEpoch) $('#notaEnvio').classList.remove('hidden'); }, 6000);
       try {
-        // ID fijo = categoria_uid → una sola persona, un solo voto por categoría
-        await setDoc(doc(db, 'votosCategoria', `${cat}_${uid}`), { categoria: cat, participanteId: pid, uid, fecha: serverTimestamp() });
-        misVotos[cat] = pid; guardarLocal();
+        const ref = doc(db, 'votosCategoria', `${cat}_${votante}`);
+        await runTransaction(db, async (tx) => {
+          const actual = (await tx.get(ref)).data()?.participanteId || null;
+          if (uidEpoch !== epoch || votacion.ronda !== ronda) throw new Error('Cambió la sesión o la ronda de votación.');
+          if (actual !== visto) throw new Error('Tu voto cambió en otra pestaña. Revisa la selección e inténtalo otra vez.');
+          tx.set(ref, { categoria: cat, participanteId: pid, uid: votante, ronda, fecha: serverTimestamp() });
+        });
+        if (uidEpoch !== epoch) return;
         cambiando = false; seleccion = null;
         explosionConfeti(2200); navigator.vibrate?.(60);
         toast('¡Voto registrado!');
       } catch (e) {
-        toast(e.code === 'permission-denied' ? 'La votación de esta categoría ya se cerró.' : mensajeError(e), 'error', 5000);
+        if (uidEpoch === epoch) toast(e.code === 'permission-denied'
+          ? 'El voto ya no está autorizado para esta ronda.' : mensajeError(e), 'error', 5000);
       } finally {
-        clearTimeout(aviso); $('#notaEnvio').classList.add('hidden');
-        enviando = false; pintar();
+        clearTimeout(aviso);
+        if (uidEpoch === epoch) { $('#notaEnvio').classList.add('hidden'); enviando = false; pintar(); }
       }
     };
 
-    // ---------- Tiempo real: un solo documento liviano ----------
+    const dejarSesion = auth ? onAuthStateChanged(auth, conectarVotante) : null;
+    addEventListener('pagehide', (e) => {
+      if (!e.persisted) { dejarSesion?.(); dejarVotos.forEach((off) => off()); }
+    });
+
+    // ---------- Estado de la ronda ----------
     escucharVotacion((v) => {
-      const cambioCat = v.categoria !== votacion.categoria;
+      const cambioCat = v.categoria !== votacion.categoria || v.ronda !== votacion.ronda;
       votacion = v;
       if (cambioCat) { seleccion = null; cambiando = false; if (v.categoria) { scrollTo({ top: 0, behavior: 'smooth' }); } }
       pintar();

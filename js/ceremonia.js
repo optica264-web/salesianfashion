@@ -37,3 +37,19 @@ export function textoPaso(p, n) {
 
 /** Orden de presentación de nominados: alfabético (no delata posiciones). */
 export const ordenNominados = (finalistas) => [...finalistas].sort((a, b) => a.nombre.localeCompare(b.nombre));
+
+// Cada vista sale de la clasificación privada y contiene solo lo revelado hasta ese paso.
+export function vistaCeremonia(finalistas, paso) {
+  const orden = ordenNominados(finalistas);
+  const etapa = construirPasos(orden.length)[paso];
+  const tarjetas = orden.map(({ id, nombre, carrera, tieneFoto, fotoV, puesto, final, presentacion }, i) => {
+    if (etapa.tipo === 'intro' || (etapa.tipo === 'nominado' && i > etapa.i)) return {};
+    const visible = { id, nombre, carrera, tieneFoto, fotoV };
+    if (etapa.tipo === 'ganador' || etapa.tipo === 'podio') return { ...visible, puesto, final, presentacion };
+    if (etapa.tipo === 'lugar' && puesto >= etapa.puesto || etapa.tipo === 'suspenso' && puesto > 2) {
+      return { ...visible, puesto, final };
+    }
+    return etapa.tipo === 'suspenso' ? { ...visible, finalista: true } : visible;
+  });
+  return { finalistas: tarjetas };
+}

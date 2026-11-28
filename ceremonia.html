@@ -59,17 +59,19 @@
         </div>
         <div id="vistaPrevia" class="mt-2 rounded-xl border border-white/10 bg-black/30 p-3 text-sm"></div>
       </div>
-      <button id="btnIniciar" class="btn btn-oro w-full text-lg">Iniciar premiación</button>
+      <button id="btnPreparar" class="hidden btn btn-ghost w-full">Preparar para el jurado</button>
+      <button id="btnIniciar" disabled class="btn btn-oro w-full text-lg">Iniciar premiación</button>
     </section>
 
   </main>
 
   <script type="module">
     window.__paginaLista = true; // solo se ejecuta si todos los archivos importados cargaron bien
-    import { montarNavbar, CATEGORIAS, $, $$, esc, categoria, fmtNum, toast, calcularRanking, contarVotos } from './js/ui.js';
-    import { db, CONFIG_LISTO, requiereRol, escucharEvento, escucharVotacion, salir, mensajeError } from './js/core.js';
-    import { construirPasos, textoPaso } from './js/ceremonia.js';
-    import { collection, doc, query, where, onSnapshot, setDoc, updateDoc, serverTimestamp, arrayUnion }
+    import { idAleatorio, montarNavbar, CATEGORIAS, $, $$, esc, categoria, fmtNum, toast } from './js/ui.js';
+    import { db, CONFIG_LISTO, requiereRol, escucharDatos, salir, mensajeError } from './js/core.js';
+    import { refResultados } from './js/resultados.js';
+    import { construirPasos, textoPaso, vistaCeremonia } from './js/ceremonia.js';
+    import { doc, runTransaction, writeBatch }
       from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 
     if (!CONFIG_LISTO) {
@@ -82,27 +84,28 @@
     try { ({ user, perfil } = await requiereRol(['admin', 'jurado'])); } catch { throw new Error('stop'); }
     montarNavbar('', { usuario: perfil.email, salir });
 
-    const refCer = doc(db, 'config', 'ceremonia');
-    let evento = {}, participantes = [], calificaciones = [], confirmadas = new Set(), cer = null;
-    let votos = [], votacion = { categoria: null };
+    const esAdmin = perfil.rol === 'admin';
+    const refCer = doc(db, 'config', 'ceremoniaEstado');
+    const refPlan = doc(db, 'config', 'ceremoniaPlan');
+    const err = (e) => toast(mensajeError(e), 'error');
+    let cer = null, oficial = null;
     let catSel = CATEGORIAS[0].id, cantidad = 4, verResultados = false;
+    const finalistas = () => (oficial?.porCategoria?.[catSel] || []).filter((r) => r.puesto !== null).slice(0, cantidad);
+    const empate = () => finalistas().some((r) => r.empate);
 
-    // ---------- Cálculo de finalistas ----------
-    function finalistas() {
-      const filas = calcularRanking(
-        participantes.filter((p) => p.categoria === catSel && confirmadas.has(p.carreraId)),
-        calificaciones, evento.pesoJurado, contarVotos(votos),
-      ).filter((r) => r.final > 0).slice(0, cantidad);
-      return filas.map((r, i) => ({
-        id: r.id, nombre: r.nombre, carrera: r.carrera, presentacion: r.presentacion || '',
-        final: Number(r.final.toFixed(3)), juradoProm: Number(r.juradoProm.toFixed(2)), publicoProm: Number(r.publicoProm.toFixed(2)),
-        votos: r.votos, tieneFoto: !!r.tieneFoto, fotoV: r.fotoV || 0, puesto: i + 1,
-      }));
-    }
-
-    // ---------- Panel de preparación ----------
-    function pintarPreparar() {
+    function categoriasPremiadas() {
       const premiadas = new Set(cer?.premiadas || []);
+      const etapa = construirPasos(cer?.cantidad || 0)[cer?.paso]?.tipo;
+      if (etapa === 'ganador' || etapa === 'podio') premiadas.add(cer.categoria);
+      return premiadas;
+    }
+    function pintarPreparar() {
+      if (!esAdmin && cer?.categoria) {
+        catSel = cer.categoria;
+        cantidad = cer.cantidad;
+      }
+      const premiadas = categoriasPremiadas();
+
       $('#cats').innerHTML = CATEGORIAS.map((c) => `
         <button data-c="${c.id}" class="rounded-xl border py-3 text-sm transition ${catSel === c.id ? 'border-oro bg-oro/15 text-oro2 font-semibold' : 'border-white/15 text-white/70'}">
           <span class="block text-2xl">${c.icono}</span>${c.nombre}${premiadas.has(c.id) ? '<span class="block text-[10px] text-emerald-300 mt-0.5">✓ premiada</span>' : ''}</button>`).join('');
@@ -111,6 +114,8 @@
         <button data-n="${n}" class="rounded-xl border py-2.5 text-sm transition ${cantidad === n ? 'border-oro bg-oro/15 text-oro2 font-semibold' : 'border-white/15 text-white/70'}">${n} finalistas</button>`).join('');
       $$('#cantidades button').forEach((b) => (b.onclick = () => { cantidad = Number(b.dataset.n); pintarPreparar(); }));
 
+      $('#cats').classList.toggle('hidden', !esAdmin);
+      $('#cantidades').classList.toggle('hidden', !esAdmin);
       const f = finalistas();
       $('#btnVer').textContent = verResultados ? 'Ocultar resultados' : 'Mostrar resultados';
       $('#vistaPrevia').innerHTML = !f.length ? '<p class="text-white/45">Aún no hay participantes calificados en esta categoría.</p>'
@@ -120,31 +125,51 @@
           + (f.length < cantidad ? `<p class="text-[11px] text-amber-300 mt-2">Solo hay ${f.length} calificados: la ceremonia usará ${f.length}.</p>` : '');
       const nombre = categoria(catSel).nombre;
       $('#btnIniciar').textContent = `🎬 Iniciar premiación: ${nombre}`;
-      $('#btnIniciar').disabled = !f.length;
+      $('#btnIniciar').disabled = esAdmin ? !f.length || empate() : cer?.paso !== -1 || cer.oficial !== true;
+      if (!esAdmin) $('#vistaPrevia').textContent = cer?.paso === -1
+        ? `${cer.cantidad} finalistas · Lista para iniciar` : 'La organización debe preparar la premiación.';
+      if (esAdmin && !oficial) $('#vistaPrevia').textContent = 'Cierra los resultados oficialmente desde Administración.';
+      else if (esAdmin && empate()) $('#vistaPrevia').textContent = 'Hay puestos compartidos. Esta selección incluye un empate. El podio general muestra los puestos compartidos entre los tres primeros.';
+      $('#btnVer').classList.toggle('hidden', !esAdmin);
+      $('#btnPreparar').classList.toggle('hidden', !esAdmin);
+      $('#btnPreparar').disabled = !f.length || empate();
     }
     $('#btnVer').onclick = () => { verResultados = !verResultados; pintarPreparar(); };
 
-    $('#btnIniciar').onclick = async () => {
+    async function preparar(iniciar) {
       const f = finalistas();
-      if (!f.length) return;
-      if (cer?.activa && !confirm('Hay una premiación en curso. ¿Reemplazarla por esta categoría?')) return;
-      if (votacion.categoria === catSel && !confirm('La votación del público de esta categoría sigue abierta. ¿Iniciar igual?')) return;
-      try {
-        await setDoc(refCer, {
-          activa: true, categoria: catSel, finalistas: f, paso: 0,
-          iniciada: serverTimestamp(), iniciadaPor: perfil.nombre,
-        }, { merge: true });
-        toast('¡Premiación iniciada! Mira la pantalla gigante.');
-        scrollTo({ top: 0, behavior: 'smooth' });
-      } catch (e) { toast(mensajeError(e), 'error'); }
-    };
+      if (!f.length || empate()) return;
+      if (cer?.activa && !confirm('Hay una premiación en curso. ¿Reemplazarla?')) return;
+      const id = idAleatorio();
+      const pasos = construirPasos(f.length);
+      const lote = writeBatch(db);
+      lote.set(refPlan, { id, categoria: catSel, finalistas: f });
+      lote.set(refCer, {
+        id, oficial: true, categoria: catSel, cantidad: f.length, ultimo: pasos.length - 1,
+        ganador: pasos.findIndex((p) => p.tipo === 'ganador'),
+        paso: iniciar ? 0 : -1, activa: iniciar, premiadas: [...categoriasPremiadas()],
+      });
+      pasos.forEach((_, paso) => lote.set(doc(db, 'ceremoniaVistas', `${id}_${paso}`), vistaCeremonia(f, paso)));
+      await lote.commit();
+      toast(iniciar ? 'Premiación iniciada.' : 'Premiación preparada para el jurado.');
+    }
+
+    const cambiarPaso = (campos) => runTransaction(db, async (tx) => {
+      const actual = (await tx.get(refCer)).data();
+      if (actual?.id !== cer?.id || actual?.paso !== cer?.paso || actual?.activa !== cer?.activa) {
+        throw new Error('Otro operador cambió la premiación. Vuelve a intentarlo.');
+      }
+      tx.update(refCer, campos);
+    });
+    $('#btnPreparar').onclick = () => preparar(false).catch(err);
+    $('#btnIniciar').onclick = () => (esAdmin ? preparar(true) : cambiarPaso({ activa: true, paso: 0 })).catch(err);
 
     // ---------- Control en curso ----------
     function pintarEnCurso() {
       const box = $('#enCurso');
-      if (!cer?.activa) { box.classList.add('hidden'); return; }
+      if (!cer?.activa || cer.oficial !== true) { box.classList.add('hidden'); return; }
       box.classList.remove('hidden');
-      const n = cer.finalistas.length, pasos = construirPasos(n), k = cer.paso || 0;
+      const n = cer.cantidad, pasos = construirPasos(n), k = cer.paso || 0;
       const actual = pasos[k], sig = pasos[k + 1];
       const c = categoria(cer.categoria);
       const esGanador = sig?.tipo === 'ganador';
@@ -163,30 +188,23 @@
           <button id="btnFin" class="btn btn-peligro btn-sm">■ Terminar y volver</button>
         </div>
         ${esGanador ? '<p class="text-[11px] text-white/45 text-center mt-3">Deja sonar el redoble unos segundos antes de tocar 😉</p>' : ''}
-        <p class="text-[11px] text-white/35 mt-3">Iniciada por ${esc(cer.iniciadaPor || '—')}</p>`;
+        <p class="text-[11px] text-white/35 mt-3">Operador conectado ${esc(perfil.nombre)}</p>`;
       $('#btnSig')?.addEventListener('click', async (e) => {
         e.target.disabled = true;
         const nuevo = { paso: k + 1 };
-        if (sig.tipo === 'ganador') nuevo.premiadas = arrayUnion(cer.categoria);
-        try { await updateDoc(refCer, nuevo); navigator.vibrate?.(40); } catch (err) { toast(mensajeError(err), 'error'); e.target.disabled = false; }
+        if (sig.tipo === 'ganador') nuevo.premiadas = [...new Set([...(cer.premiadas || []), cer.categoria])];
+        try { await cambiarPaso(nuevo); navigator.vibrate?.(40); } catch (err) { toast(mensajeError(err), 'error'); e.target.disabled = false; }
       });
-      $('#btnAnt').onclick = () => updateDoc(refCer, { paso: Math.max(0, k - 1) }).catch((e) => toast(mensajeError(e), 'error'));
+      $('#btnAnt').onclick = () => cambiarPaso({ paso: Math.max(0, k - 1) }).catch((e) => toast(mensajeError(e), 'error'));
       $('#btnFin').onclick = () => {
         if (!confirm('¿Terminar la premiación y volver a la pantalla normal?')) return;
-        updateDoc(refCer, { activa: false }).catch((e) => toast(mensajeError(e), 'error'));
+        cambiarPaso({ activa: false }).catch((e) => toast(mensajeError(e), 'error'));
       };
     }
 
     // ---------- Tiempo real ----------
-    escucharEvento((ev) => { evento = ev; pintarPreparar(); });
-    const err = (e) => toast(mensajeError(e), 'error');
-    onSnapshot(refCer, (s) => { cer = s.exists() ? s.data() : null; pintarEnCurso(); pintarPreparar(); }, err);
-    onSnapshot(collection(db, 'participantes'), (s) => { participantes = s.docs.map((d) => ({ id: d.id, ...d.data() })); pintarPreparar(); }, err);
-    onSnapshot(collection(db, 'calificaciones'), (s) => { calificaciones = s.docs.map((d) => d.data()); pintarPreparar(); }, err);
-    onSnapshot(collection(db, 'votosCategoria'), (s) => { votos = s.docs.map((d) => d.data()); pintarPreparar(); }, err);
-    escucharVotacion((v) => { votacion = v; });
-    onSnapshot(query(collection(db, 'inscripciones'), where('estado', '==', 'confirmado')),
-      (s) => { confirmadas = new Set(s.docs.map((d) => d.id)); pintarPreparar(); }, err);
+    escucharDatos(refCer, 'ceremonia', (s) => { cer = s.exists() ? s.data() : null; pintarEnCurso(); pintarPreparar(); });
+    if (esAdmin) escucharDatos(refResultados(db), 'resultados oficiales', (s) => { oficial = s.data(); pintarPreparar(); });
   </script>
 </body>
 </html>

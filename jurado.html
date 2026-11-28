@@ -71,9 +71,9 @@
   <script type="module">
     window.__paginaLista = true; // solo se ejecuta si todos los archivos importados cargaron bien
     import { montarNavbar, CRITERIOS, $, $$, esc, categoria, fmtNum, toast } from './js/ui.js';
-    import { db, CONFIG_LISTO, requiereRol, escucharEvento, salir, mensajeError, fotoDe, fotoCacheada } from './js/core.js';
+    import { db, CONFIG_LISTO, requiereRol, escucharEvento, escucharDatos, salir, mensajeError, fotoDe, fotoCacheada } from './js/core.js';
     import { polvoDorado, explosionConfeti } from './js/fx.js';
-    import { collection, doc, getDoc, query, where, onSnapshot, setDoc, serverTimestamp }
+    import { collection, doc, query, where, setDoc, serverTimestamp }
       from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 
     polvoDorado($('#fx'), { cantidad: 30, reflectores: false });
@@ -84,6 +84,7 @@
       montarNavbar('', { usuario: perfil.email, salir });
     } else montarNavbar('');
     $('#hNombre').textContent = perfil.nombre;
+    const puedeCalificar = !db || perfil.rol === 'jurado';
 
     let evento = {}, participantes = {}, misCalif = {}, actual = null;
 
@@ -112,24 +113,28 @@
 
     // ---- Pintar participante en escena ----
     // Si la pasarela avanzó sola, el jurado puede calificar a alguien que ya salió
-    let seleccionManual = null, pas = null;
+    let seleccionManual = null, pas = null, ingreso = null;
     function pintarPendientes() {
       const box = $('#pendientes');
-      const pasados = pas?.orden ? pas.orden.slice(0, pas.activa ? pas.indice : pas.orden.length) : [];
+      const pasados = [...new Set([
+        ...(pas?.orden ? pas.orden.slice(0, pas.activa ? pas.indice : pas.orden.length) : []),
+        // Orden de ingreso por ciclos: quienes ya ingresaron y no están en escena
+        ...(ingreso?.ingresados || []).filter((id) => id !== evento.enEscena),
+      ])];
       const faltan = pasados.filter((id) => !misCalif[id] && participantes[id]);
       box.classList.toggle('hidden', !faltan.length);
       if (!faltan.length) return;
       box.innerHTML = `<div class="card p-5 border-amber-300/50">
         <p class="font-semibold text-amber-300">⏳ ${faltan.length === 1 ? 'Te falta calificar a 1 participante que ya salió' : `Te faltan calificar ${faltan.length} participantes que ya salieron`}</p>
-        <div class="flex flex-wrap gap-2 mt-3">${faltan.map((id) => `<button data-calif="${id}" class="chip !text-sm">${esc(participantes[id].nombre)}</button>`).join('')}</div></div>`;
+        <div class="flex flex-wrap gap-2 mt-3">${faltan.map((id) => `<button data-calif="${esc(id)}" class="chip !text-sm">${esc(participantes[id].nombre)}</button>`).join('')}</div></div>`;
       $$('[data-calif]').forEach((b) => (b.onclick = () => { seleccionManual = b.dataset.calif; pintarEscena(); scrollTo({ top: 0, behavior: 'smooth' }); }));
     }
 
     function pintarEscena() {
       pintarPendientes();
-      const p = participantes[seleccionManual || evento.enEscena];
+      const p = participantes[seleccionManual || (pas?.activa ? pas.orden[pas.indice] : evento.enEscena)];
       actual = p || null;
-      const bloq = !!evento.juradoBloqueado;
+      const bloq = enviandoCalif || !puedeCalificar || !!evento.juradoBloqueado;
       $('#estadoBloqueo').textContent = bloq ? 'Calificación cerrada' : 'Calificación abierta';
       $('#estadoBloqueo').className = `badge pulso ${bloq ? 'badge-rechazado' : 'badge-abierto'}`;
       if (!p) {
@@ -141,15 +146,16 @@
       }
       const c = categoria(p.categoria);
       const src = p.tieneFoto ? fotoCacheada(p.id, p.fotoV || 0) : null;
-      if (p.tieneFoto && src === undefined) fotoDe(p.id, p.fotoV || 0).then(() => { if ((seleccionManual || evento.enEscena) === p.id) pintarEscena(); });
+      if (p.tieneFoto && src === undefined) fotoDe(p.id, p.fotoV || 0).then(() => { if ((seleccionManual || evento.enEscena) === p.id && fotoCacheada(p.id, p.fotoV || 0)) pintarEscena(); });
       $('#escena').innerHTML = `<div class="w-full">
         ${seleccionManual ? `<p class="text-xs text-amber-300 mb-3">Calificando a alguien que ya salió · <button id="volverEscena" class="underline">volver a quien está en escena</button></p>` : ''}
         <span class="badge ${seleccionManual ? 'badge-pendiente' : 'badge-vivo pulso'}">${seleccionManual ? 'Pendiente' : 'En escena'}</span>
-        ${src ? `<img src="${src}" alt="" class="mx-auto mt-4 w-44 h-60 object-cover rounded-2xl border-2 border-oro/70">` : ''}
+        ${src ? `<img id="fotoJurado" alt="" class="mx-auto mt-4 w-44 h-60 object-cover rounded-2xl border-2 border-oro/70">` : ''}
         <p class="text-oro2 mt-4 text-sm font-semibold">${c.icono} ${c.nombre}</p>
         <h2 class="font-display text-4xl sm:text-5xl mt-1">${esc(p.nombre)}</h2>
         ${p.presentacion ? `<p class="italic text-white/70 mt-1">«${esc(p.presentacion)}»</p>` : ''}
         <p class="text-white/50 text-sm mt-3">${esc(p.carrera)}</p></div>`;
+      if (src) $('#fotoJurado').src = src;
       $('#fCalif').classList.remove('hidden');
       const mia = misCalif[p.id];
       if ($('#fCalif').dataset.pid !== p.id) { ponerValores(mia?.criterios); $('#fCalif').dataset.pid = p.id; }
@@ -170,46 +176,63 @@
       }).join('') : `<p class="text-white/45 text-sm text-center py-6">Aún no calificaste a nadie.</p>`;
     }
 
-    async function traer(pid) {
-      if (participantes[pid]) return;
-      try { const d = await getDoc(doc(db, 'participantes', pid)); if (d.exists()) participantes[pid] = { id: d.id, ...d.data() }; }
-      catch (e) { console.error(e); }
+    const peticiones = new Set();
+    const dejarParticipantes = [];
+    function traer(pid) {
+      if (!pid || peticiones.has(pid)) return;
+      peticiones.add(pid);
+      dejarParticipantes.push(escucharDatos(doc(db, 'participantes', pid), 'participante ' + pid, (d) => {
+        if (d.exists()) participantes[pid] = { ...d.data(), id: d.id };
+        else delete participantes[pid];
+        pintarEscena(); pintarHistorial();
+      }));
     }
 
     // ---- Enviar ----
+    let enviandoCalif = false;
     $('#fCalif').addEventListener('submit', async (e) => {
       e.preventDefault();
-      if (!actual) return;
+      if (enviandoCalif || navigator.onLine === false || !actual || !puedeCalificar || evento.juradoBloqueado) return;
       if (!db) return toast('Modo demostración: configura Firebase para guardar.', 'info');
       const criterios = Object.fromEntries($$('.rango').map((r) => [r.dataset.c, Number(r.value)]));
       const total = Number((Object.values(criterios).reduce((a, b) => a + b, 0) / CRITERIOS.length).toFixed(2));
+      const evaluado = actual;
+      enviandoCalif = true;
       $('#btnCalif').disabled = true;
       try {
-        await setDoc(doc(db, 'calificaciones', `${actual.id}_${user.uid}`), {
-          participanteId: actual.id, categoria: actual.categoria, carreraId: actual.carreraId,
+        await setDoc(doc(db, 'calificaciones', `${evaluado.id}_${user.uid}`), {
+          participanteId: evaluado.id, categoria: evaluado.categoria, carreraId: evaluado.carreraId,
           juradoUid: user.uid, juradoNombre: perfil.nombre, criterios, total, fecha: serverTimestamp(),
         });
         toast(`Calificación registrada: ${total.toFixed(2)}`);
         explosionConfeti(1800);
-        if (seleccionManual === actual.id) { seleccionManual = null; setTimeout(pintarEscena, 300); }
+        if (seleccionManual === evaluado.id) { seleccionManual = null; setTimeout(pintarEscena, 300); }
       } catch (err) { toast(mensajeError(err), 'error'); }
-      finally { $('#btnCalif').disabled = !!evento.juradoBloqueado; }
+      finally { enviandoCalif = false; $('#btnCalif').disabled = !puedeCalificar || !!evento.juradoBloqueado; }
     });
 
     // ---- Tiempo real ----
     if (!db) { pintarEscena(); pintarHistorial(); }
     else {
-      // Solo se lee el participante en escena (no toda la colección): ahorra lecturas en cada voto
-      escucharEvento(async (ev) => { evento = ev; if (ev.enEscena) await traer(ev.enEscena); pintarEscena(); });
-      // Pasarela automática: para la lista de "pendientes por calificar"
-      onSnapshot(doc(db, 'config', 'pasarela'), async (s) => {
-        pas = s.exists() ? s.data() : null;
-        await Promise.all((pas?.orden || []).map(traer));
+      const dejarEvento = escucharEvento((ev) => { evento = ev; traer(ev.enEscena); pintarEscena(); });
+      const dejarPas = escucharDatos(doc(db, 'config', 'pasarela'), 'pasarela', (s) => {
+        pas = s.data();
+        const hasta = pas?.activa ? pas.indice + 1 : pas?.orden?.length || 0;
+        for (const pid of (pas?.orden || []).slice(0, hasta)) traer(pid);
         pintarEscena();
       });
-      onSnapshot(query(collection(db, 'calificaciones'), where('juradoUid', '==', user.uid)), (s) => {
+      const dejarIngreso = escucharDatos(doc(db, 'config', 'ingreso'), 'orden de ingreso', (s) => {
+        ingreso = s.data() || null;
+        (ingreso?.ingresados || []).forEach(traer);
+        pintarEscena();
+      });
+      const dejarNotas = escucharDatos(query(collection(db, 'calificaciones'), where('juradoUid', '==', user.uid)), 'calificaciones', (s) => {
         misCalif = Object.fromEntries(s.docs.map((d) => [d.data().participanteId, d.data()]));
-        Promise.all(Object.keys(misCalif).map(traer)).then(() => { pintarEscena(); pintarHistorial(); });
+        Object.keys(misCalif).forEach(traer);
+        pintarEscena(); pintarHistorial();
+      });
+      addEventListener('pagehide', (e) => {
+        if (!e.persisted) [dejarEvento, dejarPas, dejarIngreso, dejarNotas, ...dejarParticipantes].forEach((off) => off());
       });
     }
   </script>
