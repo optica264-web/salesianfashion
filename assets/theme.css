@@ -297,3 +297,34 @@ fieldset { min-width: 0; }
   #fotoEscena { height: auto; width: 100%; max-height: 60svh; }
   #gridCand { overflow: visible; }
 }
+/* ===== Formularios oficiales del jurado (js/formularios.js) ===== */
+.form-oficial-cab { text-align: center; font-size: .7rem; letter-spacing: .12em; color: rgba(255, 255, 255, .55); line-height: 1.5; }
+.form-oficial-cab b { display: block; color: #F5D77A; font-size: .82rem; letter-spacing: .08em; }
+.form-datos { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .35rem 1rem; font-size: .82rem; }
+.form-datos span { color: rgba(255, 255, 255, .5); }
+.criterio { border: 1px solid rgba(255, 255, 255, .1); border-radius: 1rem; padding: 1rem; background: rgba(0, 0, 0, .2); }
+.criterio.sin-nota { border-color: rgba(252, 211, 77, .5); }
+.criterio-nota { font-family: 'Playfair Display', serif; font-size: 1.8rem; color: #F5D77A; font-variant-numeric: tabular-nums; min-width: 4.5rem; text-align: right; }
+.criterio-pasos { display: flex; align-items: center; gap: .6rem; margin-top: .75rem; }
+.criterio-pasos button { width: 2.4rem; height: 2.4rem; border-radius: 999px; border: 1px solid rgba(212, 175, 55, .45); color: #F5D77A; font-size: 1.2rem; flex-shrink: 0; }
+.niveles { display: grid; gap: .3rem; margin-top: .75rem; }
+.nivel { display: grid; grid-template-columns: 6.2rem 1fr; gap: .6rem; text-align: left; font-size: .76rem; padding: .4rem .6rem; border-radius: .6rem; border: 1px solid transparent; color: rgba(255, 255, 255, .62); background: rgba(255, 255, 255, .03); }
+.nivel b { color: rgba(255, 255, 255, .8); font-weight: 600; }
+.nivel.activo { border-color: rgba(212, 175, 55, .6); background: rgba(212, 175, 55, .14); color: #fff; }
+.nivel.activo b { color: #F5D77A; }
+.nivel-cero { font-size: .72rem; color: rgba(255, 255, 255, .45); margin-top: .35rem; }
+.nivel-cero.activo { color: #fcd34d; }
+.total-oficial { font-family: 'Playfair Display', serif; font-size: 3.2rem; color: #D4AF37; font-variant-numeric: tabular-nums; }
+.pestanas { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; }
+.pestanas button { border: 1px solid rgba(255, 255, 255, .15); border-radius: .9rem; padding: .65rem; font-size: .9rem; color: rgba(255, 255, 255, .7); }
+.pestanas button.activa { border-color: #D4AF37; background: rgba(212, 175, 55, .15); color: #F5D77A; font-weight: 600; }
+.tabla-res { width: 100%; border-collapse: collapse; font-size: .78rem; }
+.tabla-res th { text-align: left; font-weight: 600; color: #cbb26a; text-transform: uppercase; letter-spacing: .06em; font-size: .66rem; padding: .45rem .5rem; border-bottom: 1px solid rgba(212, 175, 55, .25); white-space: nowrap; }
+.tabla-res td { padding: .45rem .5rem; border-bottom: 1px solid rgba(255, 255, 255, .06); vertical-align: top; }
+.tabla-res td.num, .tabla-res th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tabla-res tr.empate td { background: rgba(252, 211, 77, .06); }
+.tabla-scroll { overflow-x: auto; }
+.celda-ok { color: #6ee7b7; }
+.celda-falta { color: rgba(255, 255, 255, .3); }
+textarea.input { min-height: 5rem; resize: vertical; }
+@media (max-width: 480px) { .form-datos { grid-template-columns: minmax(0, 1fr); } .nivel { grid-template-columns: 1fr; gap: .1rem; } }

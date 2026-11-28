@@ -51,6 +51,35 @@ export function resolverCarreras(inscripciones) {
   return { carreras, problemas, ambiguo: problemas.length > 0 };
 }
 
+/** Clave del orden (gastronomia, sistemas…) que corresponde a un ID de carrera, o null. */
+export function claveDeCarrera(carreraId) {
+  const p = palabras(carreraId);
+  const claves = Object.entries(CARRERAS_INGRESO).filter(([, def]) => def.claves.some((k) => p.has(k))).map(([k]) => k);
+  return claves.length === 1 ? claves[0] : null;
+}
+
+/** Categorías en las que participa una carrera según el orden oficial (p. ej. Gastronomía no está en Tribus). */
+export function categoriasDeCarrera(carreraId) {
+  const clave = claveDeCarrera(carreraId);
+  return clave ? ORDEN_INGRESO.filter((b) => b.carreras.includes(clave)).map((b) => b.categoria) : [];
+}
+
+/**
+ * Carreras del orden de ingreso resueltas contra la lista oficial del evento.
+ * lista: [{ id, nombre }]. Devuelve [{ clave, etiqueta, categorias, carreraId, carrera, problema }].
+ */
+export function carrerasDelOrden(lista) {
+  return Object.entries(CARRERAS_INGRESO).map(([clave, def]) => {
+    const hallazgos = lista.filter((c) => def.claves.some((k) => palabras(c.id).has(k)));
+    const categorias = ORDEN_INGRESO.filter((b) => b.carreras.includes(clave)).map((b) => b.categoria);
+    const base = { clave, etiqueta: def.nombre, categorias, carreraId: null, carrera: def.nombre, problema: '' };
+    if (hallazgos.length === 1) return { ...base, carreraId: hallazgos[0].id, carrera: hallazgos[0].nombre };
+    return { ...base, problema: hallazgos.length
+      ? `Coincide con varias carreras: ${hallazgos.map((c) => c.nombre).join(', ')}.`
+      : 'No figura en la lista de carreras del evento.' };
+  });
+}
+
 /**
  * Plan completo e inmutable de turnos: ciclo → categoría → carrera.
  * Un turno sin participante elegible queda vacante (pid: null) y se salta.
@@ -148,6 +177,23 @@ export function progresoIngreso(d) {
 /** Una categoría está completa cuando terminaron sus turnos de los dos ciclos. */
 export function categoriaCompleta(d, categoria) {
   return d.turnos.every((t, i) => t.categoria !== categoria || !t.pid || estadoTurno(d, i) === 'ingresado' || estadoTurno(d, i) === 'omitido');
+}
+
+/** Los turnos de una categoría en un ciclo concreto ya se registraron. */
+export function categoriaCicloCompleta(d, categoria, ciclo) {
+  return d.turnos.every((t, i) => t.categoria !== categoria || t.ciclo !== ciclo || !t.pid
+    || estadoTurno(d, i) === 'ingresado' || estadoTurno(d, i) === 'omitido');
+}
+
+/**
+ * Categoría y ciclo activos: los del participante que ingresó por última vez
+ * o, antes del primer ingreso, los del turno actual. null si no hay ingreso.
+ */
+export function etapaActiva(d) {
+  if (!d?.turnos?.length) return null;
+  const ultimo = d.historial?.length ? d.turnos[d.historial[d.historial.length - 1].i] : null;
+  const t = ultimo || d.turnos[Math.min(d.indice, d.turnos.length - 1)];
+  return { categoria: t.categoria, ciclo: t.ciclo, finalizado: d.estado === 'finalizado' };
 }
 
 /** Próximos turnos con participante (para pantalla y panel). */

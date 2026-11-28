@@ -85,11 +85,11 @@
     import { db, escucharDatos, escucharEvento, escucharVotacion, fotoDe, descargarPistaProyeccion, usuarioActual, perfilDe } from './js/core.js';
     import { restanteDe, duracionPara, fmtReloj, crearMotor, inicioDe, posicionDe } from './js/pasarela.js';
     import { polvoDorado, explosionConfeti, fuegosArtificiales } from './js/fx.js';
-    import { publicarConteoVotos } from './js/resultados.js';
     import { construirPasos, ordenNominados } from './js/ceremonia.js';
     import { proximosTurnos, ultimoIngresado } from './js/ingreso.js';
-    import { activarAudio, audioActivo, conectarAudio, habilitarSalida, silenciarSalida, redoble, platillo, whoosh, campana, fanfarria, estallido } from './js/sonido.js';
-    import { ahoraServidor, calibrarReloj, relojCalibrado, renovarAudio, soltarAudio, versionesLocales,
+    import { activarAudio, audioActivo, conectarAudio, habilitarSalida, silenciarSalida, redoble, platillo, whoosh, campana, fanfarria, estallido, musicaIntermedio } from './js/sonido.js';
+    import { finIntermedio, restanteSeg, fmtCuenta, barraActiva } from './js/intermedios.js';
+    import { ahoraServidor, calibrarReloj, relojCalibrado, renovarAudio, soltarAudio, versionesLocales, VIGENCIA_AUDIO, RENOVACION_AUDIO,
       versionPista, pistaLocal, guardarPistaLocal } from './js/proyeccion.js';
     import { collection, doc, getDocFromServer, onSnapshot } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 
@@ -143,6 +143,8 @@
 
     function modoActual() {
       if (votacion.categoria) return { modo: 'votacion', cat: votacion.categoria };
+      const b = barraActiva(evento);
+      if (b) return { modo: 'barra', b };
       const p = participantes.find((x) => x.id === participanteEnEscena());
       if (p) return { modo: 'escena', p };
       return { modo: 'espera' };
@@ -158,11 +160,12 @@
       const clave = JSON.stringify([
         m.modo, m.cat, m.p?.id, m.p?.nombre, m.p?.presentacion, m.p?.fotoV, m.p?.tieneFoto,
         votacion, pas?.activa, pas?.indice, pas?.orden?.length, pas?.terminada, pas?.categoria,
-        ingreso?.id, ingreso?.revision,
+        ingreso?.id, ingreso?.revision, m.b?.momento, m.b?.inicio?.seconds,
       ]);
       if (clave !== clavePintada || forzar) {
         clavePintada = clave;
         if (m.modo === 'votacion') pintarVotacion(m.cat);
+        else if (m.modo === 'barra') pintarMomentoBarra(m.b);
         else if (m.modo === 'escena') pintarParticipante(m.p);
         else pintarEspera();
       }
@@ -226,7 +229,7 @@
         <div class="flex flex-col w-full h-full min-h-0">
           <div class="text-center shrink-0">
             <span class="badge badge-vivo pulso">Votación abierta</span>
-            <p class="font-display tv-titulo mt-[1vh]">Vota por el mejor <span class="texto-oro">${c.icono} ${esc(c.nombre)}</span></p>
+            <p class="font-display tv-titulo mt-[1vh]">Vota por el mejor <span class="texto-oro">${c.icono} ${esc(c.nombre)}</span>${{ c1: ' · Ciclo 1', c2: ' · Ciclo 2' }[votacion.ambito] || ''}</p>
           </div>
           <div id="gridCand" class="flex-1 min-h-0 mt-[2vh] overflow-hidden"></div>
         </div>`;
@@ -260,6 +263,7 @@
               <p id="nVotos" class="font-display tv-reloj text-oro">0</p>
               <p class="tv-chico uppercase tracking-[.3em] text-white/50">votos recibidos</p>
             </div>
+            <p id="cuentaVoto" class="tv-texto text-oro2 tabular-nums mt-[2vh]"></p>
           </div>`;
         votosPrevios[votacion.categoria] = totalCategoria(votacion.categoria);
         $('#nVotos').dataset.v = 0;
@@ -344,9 +348,72 @@
     let tResize = null;
     addEventListener('resize', () => { clearTimeout(tResize); tResize = setTimeout(() => pintarEscena(true), 200); });
 
+    // ---------- Momento de Barra (el jurado evalúa a las barras, con música) ----------
+    function pintarMomentoBarra(b) {
+      const c = categoria(b.categoria);
+      $('#escena').innerHTML = `
+        <div class="m-auto text-center px-[2vw]">
+          <p class="eyebrow tv-chico">Momento de Barra ${Number(b.momento)}</p>
+          <p class="font-display tv-nombre mt-[2vh]"><span class="texto-oro">📣 ${esc(c.nombre)}</span></p>
+          <p class="tv-texto text-white/70 mt-[2vh]">El jurado está evaluando a las barras de cada carrera. ¡A animar!</p>
+          <p id="cuentaBarra" class="font-display tv-reloj text-oro mt-[4vh] tabular-nums"></p>
+        </div>`;
+      pintarLateral();
+      actualizarCuentas();
+    }
+    // Cuentas regresivas (sin lecturas): hora de Firestore si está calibrada, si no la del equipo.
+    const ahoraProyector = () => (relojCalibrado() ? ahoraServidor() : Date.now());
+    function actualizarCuentas() {
+      const ahora = ahoraProyector();
+      const cv = document.getElementById('cuentaVoto');
+      if (cv) {
+        const r = restanteSeg(finIntermedio(votacion.abierta, votacion.duracionSeg), ahora);
+        cv.textContent = r === null ? '' : r > 0 ? `⏱ Cierra en ${fmtCuenta(r)}` : 'Cerrando la votación…';
+      }
+      const b = barraActiva(evento), cb = document.getElementById('cuentaBarra');
+      if (cb && b) {
+        const r = restanteSeg(finIntermedio(b.inicio, b.duracionSeg), ahora);
+        cb.textContent = r === null ? '' : fmtCuenta(r);
+      }
+    }
+    // Cada segundo (local, sin lecturas): cuentas y música (arranca en cuanto el MP3 termina de cargar).
+    setInterval(() => { actualizarCuentas(); sincronizarIntermedio(); }, 1000);
+
+    // Música de intermedio: suena mientras haya votación abierta o momento de Barra.
+    let suspensoActivo = false, finSuspenso = null, pararSuspenso = null;
+    function sincronizarIntermedio() {
+      musicaIntermedio(!!(votacion.categoria || barraActiva(evento)) && !suspensoActivo
+        && evento.fase !== 'ganadores' && $('#cer').classList.contains('hidden'));
+    }
+
+    // ---------- Suspenso antes del podio (solo al revelar en vivo) ----------
+    function iniciarSuspenso(seg) {
+      detenerSuspenso();
+      suspensoActivo = true;
+      sincronizarIntermedio();
+      const el = document.createElement('div');
+      el.id = 'suspenso';
+      el.style.cssText = 'position:fixed;inset:0;z-index:70;display:grid;place-items:center;background:rgba(10,14,23,.97);text-align:center;padding:4vw';
+      el.innerHTML = `<div><p class="eyebrow">Salesian Fashion Week 2026</p>
+        <p class="cer-titulo text-6xl xl:text-8xl text-white mt-6 cer-latido">Y los ganadores son<span class="puntos"></span></p></div>`;
+      document.body.appendChild(el);
+      pararSuspenso = redoble(); // assets/audio/suspenso.mp3 si existe; si no, redoble sintetizado
+      finSuspenso = setTimeout(() => {
+        detenerSuspenso();
+        platillo(0.7); fanfarria();
+        pintarPodio(true);
+      }, seg * 1000);
+    }
+    function detenerSuspenso() {
+      clearTimeout(finSuspenso); finSuspenso = null;
+      pararSuspenso?.(); pararSuspenso = null;
+      document.getElementById('suspenso')?.remove();
+      suspensoActivo = false;
+    }
+
     // ---------- Podio de ganadores ----------
     function pintarPodio(celebrar = false) {
-      const on = evento.fase === 'ganadores';
+      const on = evento.fase === 'ganadores' && !suspensoActivo;
       $('#podio').classList.toggle('hidden', !on);
       if (celebrar || !on) clearInterval(confetiLoop);
       if (!on) return;
@@ -366,13 +433,24 @@
                 ${g.tieneFoto ? `<img data-fotow="${esc(g.id)}" data-v="${esc(g.fotoV || 0)}" alt="" class="mx-auto mt-2 w-44 h-56 object-cover rounded-2xl border-2 border-oro shadow-[0_0_50px_rgba(212,175,55,.4)]">` : ''}
                 <p class="font-display text-4xl mt-2">${esc(g.nombre)}</p>
                 <p class="text-white/60">${esc(g.carrera)}</p>
-                <p class="font-display text-6xl text-oro mt-3">${fmtNum(g.final, 2)}</p>
+                <p class="font-display text-6xl text-oro mt-3">${fmtNum(g.final, 2)}<span class="text-xl text-white/40"> /100</span></p>
+                ${g.aporteJurado !== undefined ? `<p class="text-sm text-white/55 mt-1">Jurado ${fmtNum(g.aporteJurado, 2)} + Público ${fmtNum(g.aportePublico, 2)}</p>` : ''}
                 <div class="linea-oro my-4 opacity-40"></div>` : ''}
                 ${otros.map((r) => `<p class="text-lg">${Number(r.puesto)}°${r.empate ? ' compartido' : ''} · <b>${esc(r.nombre)}</b> <span class="text-white/50 text-sm">· ${esc(r.carrera)} · ${fmtNum(r.final, 2)}</span></p>`).join('')}`
               : '<p class="text-white/50 mt-6">Sin resultados</p>'}
             </div>`;
           }).join('')}
-        </div>`;
+        </div>
+        ${(podioPublicado.barra || []).length ? (() => {
+          const t = podioPublicado.barra, g = t.find((f) => f.puesto === 1 && !f.empate), otros = t.filter((f) => f !== g);
+          return `<div class="card p-7 text-center max-w-3xl mx-auto mt-6">
+            <p class="text-oro2 font-semibold text-lg">📣 Mejor Barra</p>
+            ${g ? `<div class="text-6xl mt-4">🏆</div><p class="font-display text-4xl mt-2">${esc(g.nombre)}</p>
+              <p class="font-display text-5xl text-oro mt-3">${fmtNum(g.final, 2)}<span class="text-xl text-white/40"> /100</span></p>
+              <div class="linea-oro my-4 opacity-40"></div>` : ''}
+            ${otros.map((r) => `<p class="text-lg">${Number(r.puesto)}°${r.empate ? ' compartido' : ''} · <b>${esc(r.nombre)}</b> <span class="text-white/50 text-sm">· ${fmtNum(r.final, 2)}</span></p>`).join('')}
+          </div>`;
+        })() : ''}`;
       document.querySelectorAll('[data-fotow]').forEach((im) => fotoDe(im.dataset.fotow, Number(im.dataset.v)).then((src) => { if (src) im.src = src; }));
       if (celebrar) {
         explosionConfeti(4000);
@@ -538,7 +616,7 @@
                 <h2 class="cer-titulo text-oro2 cer-brilla text-6xl xl:text-8xl mt-2">${letras(g.nombre, 1.1)}</h2>
                 <p class="text-2xl xl:text-3xl text-white/85 mt-4 cer-sube" style="animation-delay:1.7s">${esc(g.carrera)}</p>
                 ${g.presentacion ? `<p class="italic text-xl text-white/60 mt-1 cer-sube" style="animation-delay:1.8s">«${esc(g.presentacion)}»</p>` : ''}
-                <p class="mt-6 cer-sube" style="animation-delay:2s"><span id="cerNota" class="font-display text-7xl text-oro tabular-nums">0.00</span><span class="text-white/50 text-xl ml-2">/ 10</span></p>
+                <p class="mt-6 cer-sube" style="animation-delay:2s"><span id="cerNota" class="font-display text-7xl text-oro tabular-nums">0.00</span><span class="text-white/50 text-xl ml-2">/ 100</span></p>
                 ${seg ? `<p class="mt-6 text-white/60 text-lg cer-sube" style="animation-delay:2.6s">🥈 2° lugar: ${esc(seg.nombre)} · ${esc(seg.carrera)} · ${fmtNum(seg.final, 2)}</p>` : ''}
               </div></div>
             ${avanza ? '<div class="cer-destello z-40"></div>' : ''}`;
@@ -794,7 +872,7 @@
             pintarBotonesAudio();
             if (e.code === 'audio-ocupado') {
               solicitarAudio = false;
-              aviso(e.message + ' Si acabas de recargar, vuelve a intentarlo en 15 segundos.');
+              aviso(e.message + ` Si acabas de recargar, vuelve a intentarlo en ${VIGENCIA_AUDIO / 1000} segundos.`);
             } else aviso(e.message);
           }
         }
@@ -814,7 +892,7 @@
       } catch { /* el permiso vence en el servidor */ }
       finally { cambiandoAudio = false; }
     }
-    setInterval(() => { if (navigator.onLine && solicitarAudio) void confirmarSalida(); }, 4000);
+    setInterval(() => { if (navigator.onLine && solicitarAudio) void confirmarSalida(); }, RENOVACION_AUDIO);
 
     function apagarMusica() {
       clearTimeout(temporizador);
@@ -884,7 +962,8 @@
     }
 
     function sincronizarMusica() {
-      const p = audioActivo() && !votacion.categoria && $('#cer').classList.contains('hidden')
+      sincronizarIntermedio();
+      const p = audioActivo() && !votacion.categoria && !barraActiva(evento) && $('#cer').classList.contains('hidden')
         && evento.musicaEnPantalla !== false && participantes.find((x) => x.id === participanteEnEscena());
       if (!p?.tienePista) { apagarMusica(); return; }
       const turno = pasEsDe(p);
@@ -940,10 +1019,12 @@
       evento = ev;
       pintarEscena();
       if (ev.fase !== faseAnterior) {
+        const enVivo = faseAnterior === 'gala' && ev.fase === 'ganadores' && Number(ev.suspensoSeg) > 0;
         faseAnterior = ev.fase;
         dejarPodio?.();
         podioPublicado = {};
-        pintarPodio(true);
+        if (enVivo) iniciarSuspenso(Number(ev.suspensoSeg));
+        else { detenerSuspenso(); pintarPodio(true); }
         if (db && ev.fase === 'ganadores') {
           dejarPodio = onSnapshot(doc(db, 'config', 'ranking'), (s) => {
             podioPublicado = s.data()?.oficial === true ? s.data().porCategoria : {};
@@ -992,7 +1073,7 @@
           inscripciones = s.docs.map((d) => ({ ...d.data(), id: d.id }));
           pintarMedios();
         }, { soloServidor: true });
-        publicarConteoVotos(db, () => votacion, (c) => { conteoLocal = c; actualizarContador(); });
+        // El contador de votos lo publica solo admin.html; aquí se lee config/conteoVotos (arriba).
         motor = crearMotor({
           db, obtenerParticipante: (id) => participantes.find((p) => p.id === id),
           error: (e, voto) => aviso((voto ? 'Votación automática pendiente: ' : 'Pasarela: ') + (e.message || 'reintentando')),

@@ -1,6 +1,10 @@
 import { doc, getDocFromServer, runTransaction, serverTimestamp, setDoc } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 
-const VIGENCIA_AUDIO = 15000;
+// Permiso de sonido del proyector (config/audioProyeccion). Antes: 15 s de vigencia y renovación cada 4 s.
+// Con 40 s / 12 s quedan 3 renovaciones de margen y se ahorran 2/3 de lecturas y escrituras.
+// El inicio y la posición de las pistas (MARGEN_INICIO, reloj) no cambian.
+export const VIGENCIA_AUDIO = 40000;
+export const RENOVACION_AUDIO = 12000;
 export const MARGEN_INICIO = 1500;
 const MARGEN_VENCIMIENTO = 2500;
 const relojLocal = () => performance.timeOrigin + performance.now();

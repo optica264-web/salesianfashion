@@ -7,7 +7,7 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/fireba
 import { connectAuthEmulator, getAuth, initializeAuth, inMemoryPersistence, onAuthStateChanged, signOut, createUserWithEmailAndPassword, updateProfile }
   from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
 import { connectFirestoreEmulator, getFirestore, doc, getDoc, getDocFromServer, setDoc, runTransaction, onSnapshot } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
-import { idAleatorio, CARRERAS_DEFAULT, PESO_JURADO_DEFAULT, toast, avisoFaltaConfig, imagenJpeg } from './ui.js';
+import { idAleatorio, CARRERAS_DEFAULT, PESO_JURADO_DEFAULT, PESO_BARRA_DEFAULT, toast, avisoFaltaConfig, imagenJpeg } from './ui.js';
 
 const ensayoPantalla = location.pathname.endsWith('/pantalla.html')
   && new URLSearchParams(location.search).has('ensayo');
@@ -54,7 +54,9 @@ if (!CONFIG_LISTO && !ensayoPantalla) avisoFaltaConfig();
  *  - inscripcionesAbiertas: permite o bloquea nuevas inscripciones
  *  - enEscena:              ID del participante que está en pasarela
  *  - juradoBloqueado:       congela las calificaciones del jurado
- *  - pesoJurado:            0.7 = 70 % jurado / 30 % público
+ *  - pesoJurado:            0.95 = nota de categoría 95 % jurado / 5 % público
+ *  - pesoBarra / barraAplicada: peso de Barra en la nota final (solo si el admin lo aplica)
+ *  - modoVoto:              'final' (1 voto por categoría) | 'ciclo' (1 por categoría y ciclo)
  *  - fase:                  'gala' | 'ganadores' (revela el podio)
  */
 export const EVENTO_DEFAULT = {
@@ -63,6 +65,11 @@ export const EVENTO_DEFAULT = {
   enEscena: null,
   juradoBloqueado: false,
   pesoJurado: PESO_JURADO_DEFAULT,
+  pesoBarra: PESO_BARRA_DEFAULT,
+  barraAplicada: false,   // la ponderación de Barra requiere ratificación del admin
+  modoVoto: 'final',
+  intermedio: null,       // momento de Barra en curso { tipo, momento, categoria, inicio, duracionSeg }
+  suspensoSeg: 0,         // segundos de suspenso antes de mostrar el podio
   fase: 'gala',
   edicionAbierta: true,  // encargados pueden editar participantes después de confirmar
   musicaEnPantalla: true, // pantalla.html reproduce la pista de quien está en escena
@@ -127,6 +134,16 @@ export function escucharEvento(cb) {
     (s) => cb({ ...EVENTO_DEFAULT, ...s.data() }));
 }
 
+/**
+ * Lectura única de config/evento (sin escucha en vivo). Para páginas públicas que solo
+ * muestran datos que no cambian durante la gala: evita recibir cada cambio de escena.
+ */
+export async function leerEvento() {
+  if (!db) return { ...EVENTO_DEFAULT };
+  try { return { ...EVENTO_DEFAULT, ...(await getDoc(doc(db, 'config', 'evento'))).data() }; }
+  catch (e) { console.warn('Evento no disponible:', e.code || e.message); return { ...EVENTO_DEFAULT }; }
+}
+
 export function escucharVotacion(cb) {
   if (!db) { cb({ categoria: null, candidatos: [] }); return () => {}; }
   return escucharDatos(doc(db, 'config', 'votacion'), 'votación',
@@ -166,6 +183,7 @@ export async function crearCuentaAuth(email, password, nombre) {
 }
 
 /** Fotos de participantes (colección "fotos", 1 doc por participante) con caché en memoria. */
+export const FOTOS_EN_CACHE = 48; // antes 24: con ~40 participantes, las fotos se volvían a descargar
 const cacheFotos = new Map();
 export const fotoCacheada = (pid, v = 0) => cacheFotos.get(`${pid}:${v}`);
 const fotosEnCurso = new Map();
@@ -178,7 +196,8 @@ export async function fotoDe(pid, v = 0) {
     const src = s.exists() ? imagenJpeg(s.data().foto) || null : null;
     if (src) {
       cacheFotos.set(k, src);
-      if (cacheFotos.size > 24) cacheFotos.delete(cacheFotos.keys().next().value);
+      // 48 ≥ 40 participantes: ninguna foto se vuelve a descargar durante la gala.
+      if (cacheFotos.size > FOTOS_EN_CACHE) cacheFotos.delete(cacheFotos.keys().next().value);
     }
     return src;
   }).catch((e) => { console.warn('Foto no disponible:', e.code || e.message); return null; })

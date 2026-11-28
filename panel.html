@@ -25,10 +25,11 @@
   </script>
 </head>
 <!-- =============================================================
-     PANEL DEL ENCARGADO DE CARRERA
-     - Formulario oficial de inscripción (1 carrera = 1 registro)
-     - Registro de 6 participantes (2 por categoría)
-     - Estado en tiempo real (pendiente / confirmado / rechazado)
+     REGISTRO DE PARTICIPANTES POR CARRERA
+     - La organización (admin) registra a los participantes de cada carrera
+       del orden de ingreso: 2 por categoría (participante 1 → ciclo 1,
+       participante 2 → ciclo 2), solo en las categorías donde la carrera ingresa.
+     - El encargado de la carrera solo consulta (no crea ni modifica).
      - Comprobante con código único descargable
      ============================================================= -->
 <body class="fondo-gala min-h-[100svh]">
@@ -37,9 +38,9 @@
 
   <main class="capa max-w-3xl mx-auto px-4 sm:px-5 py-8 sm:py-12">
     <header class="mb-8">
-      <p class="eyebrow">Panel del encargado de carrera</p>
+      <p class="eyebrow" id="eyebrowPanel">Panel del encargado de carrera</p>
       <h1 class="font-display text-3xl sm:text-4xl mt-2">Hola, <span id="hNombre" class="texto-oro">delegado/a</span></h1>
-      <p class="text-white/60 text-sm mt-2">Inscribe a tu carrera y registra a tus participantes.</p>
+      <p class="text-white/60 text-sm mt-2" id="subtituloPanel">Consulta a los participantes de tu carrera.</p>
     </header>
 
     <!-- Cargando -->
@@ -95,13 +96,14 @@
         </div>
         <div class="rounded-xl border border-oro/30 bg-oro/5 p-3 mb-5 text-xs text-white/75 flex gap-3">
           <span class="text-2xl">📸</span>
-          <p><b class="text-oro2">Foto obligatoria:</b> vertical, de cuerpo entero y con el vestuario de su categoría.</p>
+          <p><b class="text-oro2">Foto y música son opcionales:</b> se pueden agregar después. Foto vertical, de cuerpo entero y con el vestuario de su categoría.
+            El ciclo en que ingresa cada participante se decide después en Administración → Participantes (⇄).</p>
         </div>
         <div id="slots" class="space-y-5"></div>
       </div>
 
       <div class="card p-5 sm:p-7 space-y-5">
-        <label class="flex gap-3 items-start cursor-pointer">
+        <label id="lblAcepto" class="flex gap-3 items-start cursor-pointer">
           <input id="chkAcepto" type="checkbox" class="check" required>
           <span class="text-sm text-white/80">Declaro que los datos son oficiales y acepto el reglamento de la Gala.</span>
         </label>
@@ -137,10 +139,12 @@
 
   <script type="module">
     window.__paginaLista = true; // solo se ejecuta si todos los archivos importados cargaron bien
-    import { idAleatorio, montarNavbar, CATEGORIAS, CUPOS_POR_CATEGORIA, TOTAL_CUPOS, CARRERAS_DEFAULT, $, $$, esc, slug, codigoRegistro, categoria, fmtFecha, urlValida, imagenJpeg, participanteActivo, toast, comprimirImagen, iniciales, fmtTamano, fmtDuracion, duracionAudio } from './js/ui.js';
-    import { db, CONFIG_LISTO, requiereRol, escucharEvento, salir, mensajeError, EVENTO_DEFAULT, subirPista, PISTA_MAX_BYTES, motivoFalloPista } from './js/core.js';
+    import { montarNavbar, CATEGORIAS, CUPOS_POR_CATEGORIA, CARRERAS_DEFAULT, $, $$, esc, slug, codigoRegistro, fmtFecha, urlValida, imagenJpeg, participanteActivo, toast, comprimirImagen, iniciales, fmtTamano, fmtDuracion, duracionAudio } from './js/ui.js';
+    import { db, CONFIG_LISTO, requiereRol, escucharEvento, salir, mensajeError, EVENTO_DEFAULT, PISTA_MAX_BYTES } from './js/core.js';
     import { polvoDorado, explosionConfeti } from './js/fx.js';
-    import { collection, doc, query, where, onSnapshot, runTransaction, serverTimestamp }
+    import { guardarInscripcion, subirPistas } from './js/registro.js';
+    import { categoriasDeCarrera } from './js/ingreso.js';
+    import { collection, doc, query, where, onSnapshot }
       from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 
     polvoDorado($('#fx'), { cantidad: 35, reflectores: false });
@@ -154,6 +158,17 @@
       montarNavbar('');
     }
     $('#hNombre').textContent = perfil.nombre.split(' ')[0];
+
+    // Solo la organización registra participantes (panel.html?carrera=ID desde Administración).
+    const esAdmin = !db || perfil.rol === 'admin';
+    const carreraParam = new URLSearchParams(location.search).get('carrera');
+    if (db && esAdmin && !carreraParam) { location.replace('admin.html#participantes'); throw new Error('stop'); }
+    if (esAdmin) {
+      $('#eyebrowPanel').textContent = 'Registro de participantes · Organización';
+      $('#subtituloPanel').textContent = 'Registra a los participantes de la carrera. El participante 1 ingresa en el ciclo 1 y el participante 2 en el ciclo 2.';
+    } else {
+      $('#subtituloPanel').textContent = 'La organización registra a los participantes de tu carrera. Aquí puedes consultarlos.';
+    }
 
     // ---------------- Estado local ----------------
     let evento = { ...EVENTO_DEFAULT };
@@ -171,6 +186,22 @@
     let modo = 'nuevo';              // 'nuevo' | 'editar'
     let offParticipantes = null;
 
+    // Categorías del formulario: las de la carrera en el orden oficial (más las que ya tengan datos).
+    let catsForm = CATEGORIAS;
+    const nombreCarreraParam = () => evento.carrerasIds?.[carreraParam] || new URLSearchParams(location.search).get('nombre') || '';
+    const carreraIdForm = () => (modo === 'editar' ? inscripcion?.id : carreraParam || slug($('#selCarrera').value || ''));
+    function categoriasForm(previos = []) {
+      const permitidas = new Set(categoriasDeCarrera(carreraIdForm() || ''));
+      const conDatos = new Set(previos.map((p) => p.categoria));
+      return CATEGORIAS.filter((c) => !permitidas.size || permitidas.has(c.id) || conDatos.has(c.id))
+        .map((c) => ({ ...c, fuera: permitidas.size > 0 && !permitidas.has(c.id) }));
+    }
+    const categoriasDeInscripcion = (id) => {
+      const permitidas = categoriasDeCarrera(id);
+      return CATEGORIAS.filter((c) => !permitidas.length || permitidas.includes(c.id) || misParticipantes.some((p) => p.categoria === c.id));
+    };
+    const cuposDe = (id) => categoriasDeInscripcion(id).length * CUPOS_POR_CATEGORIA;
+
     const vistas = (v) => ['vCargando', 'vEstado', 'fInsc'].forEach((id) => $('#' + id).classList.toggle('hidden', id !== v));
 
     // ---------------- Selector de carreras ----------------
@@ -183,25 +214,27 @@
         const bloqueada = modo === 'nuevo' && est && !(est === 'rechazado' && inscripcion?.id === slug(c));
         return `<option value="${esc(c)}" ${bloqueada ? 'disabled' : ''} ${c === seleccion ? 'selected' : ''}>${esc(c)}${bloqueada ? ' — ya inscrita' : ''}</option>`;
       }).join('') + (modo === 'nuevo' ? `<option value="__otra__">Otra carrera…</option>` : '');
-      sel.disabled = modo === 'editar' || (modo === 'nuevo' && !!perfil.carrera); // carrera asignada por el admin
+      sel.disabled = modo === 'editar' || (modo === 'nuevo' && (!!perfil.carrera || !!carreraParam)); // carrera fijada
     }
     $('#selCarrera').onchange = (e) => $('#otraCarrera').classList.toggle('hidden', e.target.value !== '__otra__');
 
     // ---------------- Casillas de participantes ----------------
     function pintarSlots(previos = []) {
       const prev = Object.fromEntries(previos.map((p) => [`${p.categoria}_${p.slot}`, p]));
-      $('#slots').innerHTML = CATEGORIAS.map((c) => `
+      catsForm = categoriasForm(previos);
+      $('#slots').innerHTML = catsForm.map((c) => `
         <fieldset class="min-w-0 rounded-2xl border border-oro/15 p-3 sm:p-5 bg-black/20">
           <div class="flex items-center justify-between mb-4">
             <h3 class="font-display text-xl text-oro2">${c.icono} ${c.nombre}</h3>
             <span class="text-xs text-white/45" data-cont="${c.id}">0/${CUPOS_POR_CATEGORIA}</span>
           </div>
+          ${c.fuera ? '<p class="text-xs text-amber-300 mb-4">Esta carrera no ingresa en esta categoría según el orden oficial. Borra los nombres para retirar a estos participantes.</p>' : ''}
           <div class="grid gap-4 ${CUPOS_POR_CATEGORIA > 1 ? 'md:grid-cols-2' : ''}">
             ${Array.from({ length: CUPOS_POR_CATEGORIA }, (_, i) => i + 1).map((n) => {
               const p = prev[`${c.id}_${n}`] || {};
               const k = `${c.id}_${n}`;
               return `<div class="min-w-0 rounded-xl border border-white/10 p-3.5 sm:p-4 space-y-3 bg-noche/60">
-                <p class="text-[11px] font-semibold tracking-widest text-white/45">PARTICIPANTE ${n} · INGRESA EN EL CICLO ${n}</p>
+                <p class="text-[11px] font-semibold tracking-widest text-white/45">PARTICIPANTE ${n}</p>
                 <div class="flex gap-3 items-start">
                   <label for="${k}_foto" id="${k}_prev" class="relative shrink-0 w-24 h-32 rounded-xl border-2 border-dashed border-oro/40 grid place-items-center overflow-hidden cursor-pointer bg-black/30 hover:border-oro transition"></label>
                   <input id="${k}_foto" data-k="${k}" type="file" accept="image/*" class="hidden foto-input" ${evento.padronFijado ? 'disabled' : ''}>
@@ -222,11 +255,11 @@
         </fieldset>`).join('');
       $$('.slot').forEach((i) => i.addEventListener('input', contar));
       // Vista previa de fotos (guardadas o recién elegidas)
-      CATEGORIAS.forEach((c) => { for (let n = 1; n <= CUPOS_POR_CATEGORIA; n++) {
+      catsForm.forEach((c) => { for (let n = 1; n <= CUPOS_POR_CATEGORIA; n++) {
         const k = `${c.id}_${n}`; const p = prev[k];
         ponerPreview(k, fotosNuevas[k] || (p && fotosMias[p.id]) || null, !!p?.tieneFoto);
       } });
-      CATEGORIAS.forEach((c) => { for (let n = 1; n <= CUPOS_POR_CATEGORIA; n++) pintarPistaBox(`${c.id}_${n}`, prev[`${c.id}_${n}`]); });
+      catsForm.forEach((c) => { for (let n = 1; n <= CUPOS_POR_CATEGORIA; n++) pintarPistaBox(`${c.id}_${n}`, prev[`${c.id}_${n}`]); });
       $$('.pista-input').forEach((inp) => inp.addEventListener('change', async () => {
         const k = inp.dataset.k, f = inp.files[0];
         inp.value = '';
@@ -267,7 +300,7 @@
           <span class="block text-[11px] text-white/50">${previo.pistaDuracion ? fmtDuracion(previo.pistaDuracion) + ' · ' : ''}toca para reemplazarla</span></span>`;
       } else {
         box.classList.replace('border-solid', 'border-dashed');
-        box.innerHTML = `<span class="text-2xl">🎵</span><span class="text-sm text-oro2">Subir pista</span>`;
+        box.innerHTML = `<span class="text-2xl">🎵</span><span class="text-sm text-oro2">Subir pista <span class="text-white/45">· opcional, se puede después</span></span>`;
       }
     }
 
@@ -279,21 +312,21 @@
         el.innerHTML = `<img src="${src}" alt="" class="w-full h-full object-cover">
           <span class="absolute bottom-0 inset-x-0 bg-black/75 text-[10px] text-center py-1 text-oro2">Cambiar</span>`;
       } else {
-        el.innerHTML = `<span class="text-center text-[11px] leading-tight text-oro2 px-1">${guardadaSinCargar ? '✓ Foto<br>guardada' : '📷<br>Subir<br>foto *'}</span>`;
+        el.innerHTML = `<span class="text-center text-[11px] leading-tight text-oro2 px-1">${guardadaSinCargar ? '✓ Foto<br>guardada' : '📷<br>Subir<br>foto'}</span>`;
       }
     }
     function contar() {
       let total = 0;
-      CATEGORIAS.forEach((c) => {
+      catsForm.forEach((c) => {
         const n = $$(`.slot[data-f="nombre"][data-k^="${c.id}_"]`).filter((i) => i.value.trim()).length;
         total += n;
         const el = $(`[data-cont="${c.id}"]`);
         el.textContent = `${n}/${CUPOS_POR_CATEGORIA}`;
         el.className = `text-xs ${n === CUPOS_POR_CATEGORIA ? 'text-oro2 font-semibold' : 'text-white/45'}`;
       });
-      const b = $('#contTotal');
-      b.textContent = `${total} / ${TOTAL_CUPOS}`;
-      b.className = `badge ${total === TOTAL_CUPOS ? 'badge-confirmado' : 'badge-pendiente'}`;
+      const b = $('#contTotal'), cupos = catsForm.filter((c) => !c.fuera).length * CUPOS_POR_CATEGORIA;
+      b.textContent = `${total} / ${cupos}`;
+      b.className = `badge ${total === cupos ? 'badge-confirmado' : 'badge-pendiente'}`;
     }
 
     // ---------------- Abrir formulario ----------------
@@ -303,15 +336,16 @@
       $('#inDelegado').value = base?.delegado || perfil.nombre || '';
       $('#inCelular').value = base?.celular || '';
       $('#inDrive').value = base?.driveUrl || '';
-      $('#chkAcepto').checked = m === 'editar';
+      $('#chkAcepto').checked = m === 'editar' || esAdmin;
+      $('#lblAcepto').classList.toggle('hidden', esAdmin); // la organización registra datos oficiales
       fotosNuevas = {}; pistasNuevas = {};
       $('#otraCarrera').classList.add('hidden');
-      pintarSelector(base?.carrera || (m === 'nuevo' ? perfil.carrera : '') || '');
+      pintarSelector(base?.carrera || (m === 'nuevo' ? nombreCarreraParam() || perfil.carrera : '') || '');
       participantesFormulario = m === 'editar' ? [...misParticipantes] : [];
       pintarSlots(participantesFormulario);
       $('#btnCancelar').classList.toggle('hidden', !inscripcion);
-      $('#btnEnviar').textContent = m === 'editar' ? 'Guardar cambios' : 'Enviar inscripción oficial';
-      const cerradas = m === 'nuevo' && (evento.padronFijado || evento.inscripcionesAbiertas === false);
+      $('#btnEnviar').textContent = m === 'editar' ? 'Guardar cambios' : 'Registrar participantes';
+      const cerradas = m === 'nuevo' && !!evento.padronFijado;
       $('#avisoCerradas').classList.toggle('hidden', !cerradas);
       $('#btnEnviar').disabled = cerradas;
       vistas('fInsc');
@@ -336,7 +370,7 @@
       if (datos.delegado.length < 3 || datos.delegado.length > 80) throw new Error('Escribe el nombre del delegado responsable.');
       if (datos.driveUrl && !urlValida(datos.driveUrl)) throw new Error('El enlace de material no es una URL HTTPS válida.');
 
-      for (const c of CATEGORIAS) for (let n = 1; n <= CUPOS_POR_CATEGORIA; n++) {
+      for (const c of catsForm) for (let n = 1; n <= CUPOS_POR_CATEGORIA; n++) {
         const v = (f) => $(`#${c.id}_${n}_${f}`).value.trim();
         const nombre = v('nombre'), presentacion = v('presentacion');
         if (!nombre && (presentacion || pistasNuevas[`${c.id}_${n}`])) throw new Error(`Falta el nombre del participante ${n} en ${c.nombre}.`);
@@ -345,7 +379,6 @@
         const k = `${c.id}_${n}`;
         const previo = modo === 'editar' ? participantesFormulario.find((p) => p.categoria === c.id && p.slot === n) : null;
         const reemplazar = $(`#${k}_reemplazar`)?.checked === true;
-        if (!fotosNuevas[k] && (reemplazar || !previo?.tieneFoto)) throw new Error(`Falta la foto de ${nombre} (${c.nombre}).`);
         datos.participantes.push({ idAnterior: previo?.id || null, reemplazar, categoria: c.id, slot: n, nombre, presentacion, foto: fotosNuevas[k] || null, pista: pistasNuevas[k] || null });
       }
       if (!datos.participantes.length) throw new Error('Registra al menos un participante.');
@@ -355,94 +388,21 @@
 
     async function guardar(datos) {
       const id = modo === 'nuevo' ? slug(datos.carrera) : inscripcion.id;
-      const ref = doc(db, 'inscripciones', id);
-      const slots = CATEGORIAS.flatMap((c) => [1, 2].map((n) => `${c.id}_${n}`));
-      const nuevosIds = Object.fromEntries(slots.map((k) =>
-        [k, `${id}_${k}_${idAleatorio().replaceAll('-', '')}`]));
-      return runTransaction(db, async (tx) => {
-        const actual = await tx.get(ref);
-        const ant = actual.data();
-        if (modo === 'nuevo' && ant && ant.estado !== 'rechazado') {
-          throw new Error(`${datos.carrera} ya tiene una inscripción activa.`);
-        }
-        if (modo === 'editar' && !['pendiente', 'confirmado'].includes(ant?.estado)) {
-          throw new Error('Esta inscripción ya no se puede editar.');
-        }
-        const previos = ant ? await Promise.all(slots.map(async (k) => {
-          const pid = ant.cupos ? ant.cupos[k] : `${id}_${k}`;
-          const d = pid ? await tx.get(doc(db, 'participantes', pid)) : null;
-          return [k, d?.exists() ? { ...d.data(), id: d.id } : null];
-        })) : [];
-        const porCupo = Object.fromEntries(previos);
-        const cupos = {};
-        const personas = datos.participantes.map((p) => {
-          const k = `${p.categoria}_${p.slot}`;
-          const anterior = porCupo[k];
-          if (modo === 'editar' && (anterior?.id || null) !== p.idAnterior) {
-            throw new Error('El cupo cambió en otra sesión. Vuelve a abrir el formulario.');
-          }
-          const conservar = modo === 'editar' && !p.reemplazar && anterior;
-          const pid = conservar ? anterior.id : nuevosIds[k];
-          cupos[k] = pid;
-          return { ...p, pid, anterior: conservar || null };
-        });
-        const base = {
-          agrupacion: datos.agrupacion, delegado: datos.delegado, celular: datos.celular,
-          driveUrl: datos.driveUrl ? new URL(datos.driveUrl).href : '',
-          totalParticipantes: personas.length, aceptaReglamento: true,
-        };
-        const cambianCupos = slots.some((k) => (porCupo[k]?.id || null) !== (cupos[k] || null));
-        if (evento.padronFijado && cambianCupos) throw new Error('El padrón de participantes ya está fijado.');
-        let codigo = ant?.codigo;
-        if (modo === 'nuevo') {
-          codigo = codigoRegistro();
-          tx.set(ref, {
-            ...base, cupos, carrera: datos.carrera, carreraId: id, codigo, estado: 'pendiente',
-            uid: user.uid, email: user.email, fechaRegistro: serverTimestamp(),
-          });
-        } else {
-          tx.update(ref, {
-            ...base, ...(cambianCupos || ant.cupos ? { cupos } : {}), actualizado: serverTimestamp(),
-            ...(ant.estado === 'confirmado' && perfil.rol !== 'admin' ? { editadoTrasConfirmar: true } : {}),
-          });
-        }
-        for (const p of personas) {
-          const a = p.anterior;
-          if (p.foto) tx.set(doc(db, 'fotos', p.pid), { foto: p.foto, carreraId: id, actualizado: serverTimestamp() });
-          tx.set(doc(db, 'participantes', p.pid), {
-            categoria: p.categoria, slot: p.slot, nombre: p.nombre, presentacion: p.presentacion,
-            driveUrl: urlValida(a?.driveUrl) ? a.driveUrl : '',
-            tienePista: !!a?.tienePista, pistaNombre: a?.pistaNombre || '', pistaDuracion: a?.pistaDuracion || 0, ...(a?.pistaVersion ? { pistaVersion: a.pistaVersion } : {}),
-            carreraId: id, carrera: modo === 'nuevo' ? datos.carrera : ant.carrera,
-            tieneFoto: !!p.foto || !!a?.tieneFoto, fotoV: p.foto ? Date.now() : a?.fotoV || 0,
-            votosPublico: a?.votosPublico || 0, sumaPublico: a?.sumaPublico || 0,
-            creado: a?.creado || serverTimestamp(),
-          });
-        }
-        return { codigo, id, personas };
-      });
+      if (modo === 'nuevo' && carreraParam && id !== carreraParam) throw new Error('La carrera no coincide con la elegida en Administración.');
+      return guardarInscripcion(db, { modo, id, carrera: datos.carrera, datos, esAdmin,
+        usuario: { uid: user.uid, email: user.email }, padronFijado: !!evento.padronFijado });
     }
 
-    // ---------------- Pistas: se suben DESPUÉS de guardar (no caben en la transacción) ----------------
-    async function procesarPistas(id, participantes) {
-      const conPista = participantes.filter((p) => p.pista);
-      if (!conPista.length) return [];
-      const fallos = [];
+    // Las pistas se suben DESPUÉS de guardar (no caben en la transacción).
+    async function procesarPistas(id, personas) {
+      if (!personas.some((p) => p.pista)) return [];
       const caja = $('#subiendo'); caja.classList.remove('hidden');
-      for (let i = 0; i < conPista.length; i++) {
-        const p = conPista[i], { pid } = p;
-        $('#subTxt').textContent = `Subiendo pista ${i + 1} de ${conPista.length}: ${p.nombre}`;
-        try {
-          await subirPista(pid, id, p.pista.file, p.pista.duracion, (x) => {
-            $('#subBarra').style.width = `${((i + x) / conPista.length) * 100}%`;
-          });
-        } catch (e) {
-          console.error('Fallo al subir pista', pid, e.etapa, e.code, e);
-          fallos.push({ ...p, pid, motivo: motivoFalloPista(e), etapa: e.etapa });
-        }
-      }
-      caja.classList.add('hidden'); $('#subBarra').style.width = '0%';
-      return fallos;
+      try {
+        return await subirPistas(id, personas, (txt, x) => {
+          if (txt) $('#subTxt').textContent = txt;
+          $('#subBarra').style.width = `${x * 100}%`;
+        });
+      } finally { caja.classList.add('hidden'); $('#subBarra').style.width = '0%'; }
     }
 
     $('#fInsc').addEventListener('submit', async (e) => {
@@ -461,15 +421,15 @@
           pistasPendientes = fallos.map((f) => ({ ...f, carreraId: id }));
           if (fallos.length) toast(`Se guardó la inscripción, pero falló la pista de ${fallos.map((f) => f.nombre).join(', ')} (${fallos[0].motivo}). Puedes reintentar desde tu panel.`, 'error', 10000);
           if (fallos.length && inscripcion) pintarEstado();
-          toast(nuevo ? '¡Inscripción enviada!' : 'Cambios guardados.');
+          toast(nuevo ? 'Participantes registrados.' : 'Cambios guardados.');
           if (nuevo) {
             explosionConfeti();
-            mostrarComprobante({ ...datos, codigo, estado: 'pendiente', fechaRegistro: new Date() }, datos.participantes.map((p) => ({ ...p, fotoSrc: p.foto })));
+            mostrarComprobante({ ...datos, codigo, estado: esAdmin ? 'confirmado' : 'pendiente', fechaRegistro: new Date() }, datos.participantes.map((p) => ({ ...p, fotoSrc: p.foto })));
           } else pintarEstado();
         }
       } catch (err) {
         const mensaje = modo === 'nuevo' && err.code === 'permission-denied'
-          ? 'La inscripción no está autorizada. Revisa la carrera asignada y la disponibilidad con la organización.'
+          ? 'Solo la organización puede registrar participantes, y no después de fijar el padrón.'
           : mensajeError(err);
         toast(mensaje, 'error', 5000);
       } finally { btn.disabled = false; btn.textContent = txt; }
@@ -477,19 +437,19 @@
 
     // ---------------- Vista de estado ----------------
     const esAdminEditando = () => perfil.rol === 'admin' && !!carreraParam;
-    const puedeEditar = (i) => !evento.resultadosCerrados && ['pendiente', 'confirmado'].includes(i.estado) && (esAdminEditando() || evento.edicionAbierta !== false);
+    const puedeEditar = (i) => esAdmin && !evento.resultadosCerrados && ['pendiente', 'confirmado'].includes(i.estado);
     function pintarEstado() {
       const i = inscripcion;
       const info = {
-        pendiente: ['badge-pendiente', '⏳ Pendiente', 'La organización está revisando tu inscripción. Puedes editarla mientras tanto.'],
-        confirmado: ['badge-confirmado', '✓ Confirmado', evento.edicionAbierta === false
-          ? '¡Tu carrera ya figura en la lista oficial de la Gala! La edición de participantes está cerrada.'
-          : '¡Tu carrera ya figura en la lista oficial de la Gala! Aún puedes corregir nombres, fotos y pistas; la organización verá los cambios.'],
-        rechazado: ['badge-rechazado', '✕ Observada', 'La organización observó tu inscripción. Corrige y vuelve a inscribirte.'],
+        pendiente: ['badge-pendiente', '⏳ Pendiente', esAdmin ? 'Falta confirmar la carrera para que sus participantes entren al orden de ingreso.' : 'La organización está revisando la inscripción.'],
+        confirmado: ['badge-confirmado', '✓ Confirmado', esAdmin
+          ? 'La carrera figura en la lista oficial y sus participantes entran al orden de ingreso.'
+          : '¡Tu carrera figura en la lista oficial de la Gala! La organización registra y actualiza a los participantes.'],
+        rechazado: ['badge-rechazado', '✕ Observada', esAdmin ? 'La inscripción está observada. Puedes registrarla de nuevo.' : 'La organización observó la inscripción.'],
       }[i.estado] || ['badge-pendiente', i.estado, ''];
       $('#vEstado').innerHTML = `
         <div class="card p-6 sm:p-8">
-          ${esAdminEditando() ? `<p class="text-xs text-amber-300 mb-3">👑 Estás editando como organización · <a href="admin.html#inscripciones" class="underline">volver al panel</a></p>` : ''}
+          ${esAdminEditando() ? `<p class="text-xs text-amber-300 mb-3">👑 Estás editando como organización · <a href="admin.html#participantes" class="underline">volver al panel</a></p>` : ''}
           <div class="flex flex-wrap items-start justify-between gap-4">
             <div>
               <p class="eyebrow">${esAdminEditando() ? 'Inscripción' : 'Tu inscripción'}</p>
@@ -508,7 +468,7 @@
           <div class="flex flex-wrap gap-3 mt-6">
             <button id="btnVerComp" class="btn btn-oro btn-sm">🎟 Ver comprobante</button>
             ${puedeEditar(i) ? `<button id="btnEditar" class="btn btn-ghost btn-sm">✎ Editar participantes</button>` : ''}
-            ${i.estado === 'rechazado' ? `<button id="btnReinscribir" class="btn btn-ghost btn-sm">↻ Inscribir de nuevo</button>` : ''}
+            ${esAdmin && i.estado === 'rechazado' ? `<button id="btnReinscribir" class="btn btn-ghost btn-sm">↻ Inscribir de nuevo</button>` : ''}
           </div>
         </div>
         ${pistasPendientes.length ? `<div class="card p-5 border-neonr/50">
@@ -520,10 +480,10 @@
         <div class="card p-6 sm:p-8">
           <div class="flex items-center justify-between mb-4">
             <h3 class="font-display text-2xl">Participantes</h3>
-            <span class="badge ${misParticipantes.length === TOTAL_CUPOS ? 'badge-confirmado' : 'badge-pendiente'}">${misParticipantes.length} / ${TOTAL_CUPOS}</span>
+            <span class="badge ${misParticipantes.length >= cuposDe(i.id) ? 'badge-confirmado' : 'badge-pendiente'}">${misParticipantes.length} / ${cuposDe(i.id)}</span>
           </div>
           <div class="grid sm:grid-cols-3 gap-4">
-            ${CATEGORIAS.map((c) => {
+            ${categoriasDeInscripcion(i.id).map((c) => {
               const ps = misParticipantes.filter((p) => p.categoria === c.id).sort((a, b) => a.slot - b.slot);
               return `<div class="min-w-0 rounded-xl border border-oro/15 p-4 bg-black/20">
                 <p class="text-oro2 font-semibold text-sm">${c.icono} ${c.nombre}</p>
@@ -601,33 +561,34 @@
     };
 
     // ---------------- Arranque ----------------
-    // El admin puede editar cualquier carrera abriendo panel.html?carrera=ID
-    const carreraParam = new URLSearchParams(location.search).get('carrera');
+    // La organización registra cualquier carrera abriendo panel.html?carrera=ID (desde Administración).
     if (!db) {
       abrirFormulario('nuevo');
     } else {
       escucharEvento((ev) => {
         evento = ev;
-        if (!$('#fInsc').classList.contains('hidden')) pintarSelector($('#selCarrera').value);
+        if (!$('#fInsc').classList.contains('hidden')) pintarSelector($('#selCarrera').value || (modo === 'nuevo' ? nombreCarreraParam() : ''));
         else if (inscripcion) pintarEstado();
       });
       onSnapshot(doc(db, 'config', 'ocupacion'), (s) => {
         ocupadas = new Map(Object.entries(s.data()?.carreras || {}));
         if (modo === 'nuevo' && !$('#fInsc').classList.contains('hidden')) pintarSelector($('#selCarrera').value);
       }, (e) => toast(mensajeError(e), 'error'));
-      const filtros = [where('uid', '==', user.uid)];
-      if (perfil.rol === 'encargado' && perfil.carrera) filtros.push(where('carrera', '==', perfil.carrera));
-      const fuente = esAdminEditando()
-        ? doc(db, 'inscripciones', carreraParam)
-        : query(collection(db, 'inscripciones'), ...filtros);
+      // Encargado: consulta la inscripción de su carrera asignada (la crea la organización).
+      const fuente = esAdminEditando() ? doc(db, 'inscripciones', carreraParam)
+        : perfil.carrera ? doc(db, 'inscripciones', slug(perfil.carrera))
+          : query(collection(db, 'inscripciones'), where('uid', '==', user.uid));
       onSnapshot(fuente, (s) => {
-        const d = esAdminEditando() ? (s.exists() ? s : null) : s.docs[0];
+        const d = s.docs ? s.docs[0] : (s.exists() ? s : null);
         if (!d) {
           inscripcion = null;
           offParticipantes?.(); offFotos?.();
           todosParticipantes = []; misParticipantes = []; fotosMias = {};
-          if (esAdminEditando()) { $('#vCargando').innerHTML = '<p class="card p-6 text-center text-white/60">No existe esa inscripción.</p>'; return; }
-          if ($('#fInsc').classList.contains('hidden')) abrirFormulario('nuevo');
+          if (esAdminEditando()) { if ($('#fInsc').classList.contains('hidden')) abrirFormulario('nuevo'); return; }
+          $('#vCargando').innerHTML = `<p class="card p-6 text-center text-white/60">${perfil.carrera
+            ? 'La organización todavía no registró a los participantes de tu carrera.'
+            : 'Tu cuenta aún no tiene una carrera asignada. Consulta con la organización.'}</p>`;
+          vistas('vCargando');
           return;
         }
         const cambioDeCarrera = inscripcion?.id !== d.id;

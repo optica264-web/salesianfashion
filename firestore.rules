@@ -11,7 +11,8 @@ rules_version = '2';
 //   inscripciones/{carrera}  1 documento por carrera (ID = carrera)
 //   participantes/{carrera_categoria_slot}  máx. 2 por categoría
 //   calificaciones/{participante_jurado}    1 por jurado
-//   votosCategoria/{categoria_uid}         1 por UID y categoría
+//   votosCategoria/{categoria_ambito_uid}  1 por UID, categoría y ámbito (final | c1 | c2)
+//   evaluacionesBarra/{carrera_momento_jurado}  barra: 3 momentos, solo jurados
 //   fotos/{participanteId}                  foto comprimida del participante
 //   config/ceremoniaEstado / ceremoniaVistas  control y vistas de premiación
 //   config/ingreso           orden de ingreso en 2 ciclos (solo admin escribe)
@@ -38,13 +39,11 @@ service cloud.firestore {
       return esEncargado() && d.uid == request.auth.uid
         && (perfil().get('carrera', '') == '' || perfil().carrera == d.carrera);
     }
-    function edicionAbierta() { return !exists(cfgPath()) || evento().get('edicionAbierta', true) == true; }
-    function esDuenoEditable(id) {
-      let d = getAfter(inscPath(id)).data;
-      return esTitular(d) && (d.estado == 'pendiente' || d.estado == 'confirmado')
-        && (edicionAbierta() || (inscripcionesAbiertas() && d.estado == 'pendiente'
-          && (!exists(inscPath(id)) || get(inscPath(id)).data.estado == 'rechazado')));
+    // Encargado al que la organización asignó la carrera: puede consultarla, no modificarla.
+    function encargadoDe(d) {
+      return esEncargado() && perfil().get('carrera', '') != '' && perfil().carrera == d.carrera;
     }
+    // Altas y cambios de carreras, participantes, fotos y pistas: solo la organización (admin).
     function texto(v, min, max) { return v is string && v.size() >= min && v.size() <= max; }
     function enlace(v) { return texto(v, 0, 2048) && (v == '' || v.matches('https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?([/?#][^ ]*)?')); }
     function cat(v) { return v in ['sombrero', 'cosplay', 'tribus']; }
@@ -103,9 +102,14 @@ service cloud.firestore {
         && (!a.get('padronFijado', false) || b.get('padronFijado', false))
         && (a.get('enEscena', null) == b.get('enEscena', null)
           || b.get('enEscena', null) == null || b.get('padronFijado', false))
+        && b.get('pesoBarra', 0.25) is number && b.get('pesoBarra', 0.25) >= 0 && b.get('pesoBarra', 0.25) <= 0.5
+        && b.get('barraAplicada', false) is bool && b.get('modoVoto', 'final') in ['final', 'ciclo']
         && (!a.get('resultadosCerrados', false) || (
           b.get('resultadosCerrados', false) && b.get('juradoBloqueado', false)
-          && b.get('pesoJurado', 0.7) == a.get('pesoJurado', 0.7)))
+          && b.get('pesoJurado', 0.7) == a.get('pesoJurado', 0.7)
+          && b.get('pesoBarra', 0.25) == a.get('pesoBarra', 0.25)
+          && b.get('barraAplicada', false) == a.get('barraAplicada', false)
+          && b.get('modoVoto', 'final') == a.get('modoVoto', 'final')))
         && (a.get('resultadosCerrados', false) || !b.get('resultadosCerrados', false)
           || (votoCerrado() && b.get('juradoBloqueado', false) && b.get('padronFijado', false)));
     }
@@ -128,6 +132,7 @@ service cloud.firestore {
       allow create, update: if esAdmin() && (request.resource.data.categoria == null
         || (!getAfter(cfgPath()).data.get('resultadosCerrados', false) && getAfter(cfgPath()).data.get('padronFijado', false)
           && cat(request.resource.data.categoria)
+          && request.resource.data.get('ambito', 'final') in ['final', 'c1', 'c2']
           && texto(request.resource.data.ronda, 36, 36)
           && (resource == null || resource.data.get('ronda', '') != request.resource.data.ronda)));
     }
@@ -289,9 +294,9 @@ service cloud.firestore {
 
     // ---------- Inscripciones (ID = carrera → una sola por carrera) ----------
     match /inscripciones/{carreraId} {
-      // Las consultas de encargados incluyen uid y se limitan a su carrera si está asignada.
-      allow get: if esAdmin() || (esEncargado() && (resource == null || esTitular(resource.data)));
-      allow list: if esAdmin() || esTitular(resource.data);
+      // La organización registra las carreras y sus participantes. El encargado solo consulta la suya.
+      allow get: if esAdmin() || (esEncargado() && (resource == null || esTitular(resource.data) || encargadoDe(resource.data)));
+      allow list: if esAdmin() || esTitular(resource.data) || encargadoDe(resource.data);
 
       function camposEditables(d) {
         return texto(d.agrupacion, 3, 80) && texto(d.delegado, 3, 80)
@@ -300,13 +305,12 @@ service cloud.firestore {
       }
       function nuevaValida() {
         let d = request.resource.data;
-        return (esAdmin() || (esEncargado() && asignado(d.carrera)))
-          && inscripcionesAbiertas() && !padronFijado()
+        return esAdmin() && !padronFijado()
           && cuposValidos(d.cupos, {}, carreraId, d.totalParticipantes)
           && d.keys().hasOnly(['uid', 'email', 'carreraId', 'carrera', 'estado', 'codigo', 'fechaRegistro',
             'agrupacion', 'delegado', 'celular', 'driveUrl', 'totalParticipantes', 'aceptaReglamento', 'cupos'])
           && d.uid == request.auth.uid && d.email == request.auth.token.email
-          && d.carreraId == carreraId && d.estado == 'pendiente'
+          && d.carreraId == carreraId && d.estado in ['pendiente', 'confirmado']
           && texto(d.carrera, 3, 80) && carreraId.matches('[a-z0-9]+(-[a-z0-9]+)*')
           && (!evento().get('carrerasIds', {}).keys().hasAny([carreraId]) || evento().carrerasIds[carreraId] == d.carrera)
           && evento().get('carrerasNombres', {}).get(d.carrera, carreraId) == carreraId
@@ -320,17 +324,7 @@ service cloud.firestore {
             && a.carreraId == b.carreraId && a.uid == b.uid));
       }
       allow create: if nuevaValida();
-      allow update: if cambioInscripcionValido(resource.data, request.resource.data)
-        && (esAdmin() || (esTitular(resource.data) && (
-        (resource.data.estado == 'rechazado' && nuevaValida())
-        || (edicionAbierta() && resource.data.estado in ['pendiente', 'confirmado']
-          && camposEditables(request.resource.data) && request.resource.data.actualizado == request.time
-          && request.resource.data.get('editadoTrasConfirmar', false) is bool
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'agrupacion', 'delegado', 'celular', 'driveUrl', 'totalParticipantes', 'aceptaReglamento',
-            'actualizado', 'editadoTrasConfirmar', 'cupos'
-          ]))
-      )));
+      allow update: if cambioInscripcionValido(resource.data, request.resource.data) && esAdmin();
       allow delete: if esAdmin() && !padronFijado();
     }
 
@@ -354,12 +348,12 @@ service cloud.firestore {
       }
       allow create: if !padronFijado() && datosValidos()
         && pid.matches(request.resource.data.carreraId + '_' + cupo(request.resource.data) + '_[a-f0-9]{32}')
-        && (esAdmin() || esDuenoEditable(request.resource.data.carreraId))
+        && esAdmin()
         && request.resource.data.creado == request.time
         && request.resource.data.votosPublico == 0 && request.resource.data.sumaPublico == 0;
 
       allow update: if !sellado() && datosValidos()
-        && (esAdmin() || esDuenoEditable(resource.data.carreraId))
+        && esAdmin()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'nombre','presentacion','driveUrl','tienePista','pistaNombre','pistaDuracion','pistaVersion',
           'tieneFoto','fotoV','votosPublico','sumaPublico','creado'
@@ -377,7 +371,7 @@ service cloud.firestore {
       allow get: if esAdmin() || esDuenoDe(fid.split('_')[0])
         || (resource != null && elegible(fid, get(participantePath(fid)).data));
       allow list: if esAdmin() || esDuenoDe(resource.data.carreraId);
-      allow create, update: if !padronFijado() && (esAdmin() || esDuenoEditable(request.resource.data.carreraId))
+      allow create, update: if !padronFijado() && esAdmin()
         && fid.split('_')[0] == request.resource.data.carreraId
         && existsAfter(/databases/$(database)/documents/participantes/$(fid))
         && request.resource.data.keys().hasOnly(['carreraId', 'foto', 'actualizado'])
@@ -391,7 +385,8 @@ service cloud.firestore {
     // pistas/{pid}/partes/{i} trozo en base64
     // Solo la ven el admin y el encargado dueño de la carrera.
     function esDuenoDe(carreraId) {
-      return esEncargado() && esTitular(get(inscPath(carreraId)).data);
+      let d = get(inscPath(carreraId)).data;
+      return esEncargado() && (esTitular(d) || encargadoDe(d));
     }
     match /pistas/{pid} {
       allow get: if esAdmin() || esDuenoDe(pid.split('_')[0]);
@@ -410,7 +405,7 @@ service cloud.firestore {
           && getAfter(participantePath(pid)).data.pistaVersion == d.v;
       }
       allow create, update: if !sellado() && fichaValida(request.resource.data)
-        && (esAdmin() || esDuenoEditable(request.resource.data.carreraId));
+        && esAdmin();
 
       match /versiones/{version}/partes/{i} {
         allow get: if esAdmin() || esDuenoDe(pid.split('_')[0]);
@@ -418,9 +413,9 @@ service cloud.firestore {
           && request.resource.data.keys().hasOnly(['d', 'carreraId'])
           && request.resource.data.carreraId == pid.split('_')[0]
           && texto(request.resource.data.d, 4, 349528)
-          && (esAdmin() || (!sellado() && esDuenoEditable(request.resource.data.carreraId)));
+          && esAdmin();
         allow update: if request.resource.data == resource.data
-          && (esAdmin() || (!sellado() && esDuenoEditable(resource.data.carreraId)));
+          && esAdmin();
       }
 
       match /partes/{i} {
@@ -428,26 +423,70 @@ service cloud.firestore {
       }
     }
 
-    // ---------- Calificaciones del jurado ----------
+    // ---------- Calificaciones del jurado (formularios oficiales 01–03) ----------
+    // ID = participante_jurado → cada jurado tiene una sola evaluación por participante
+    // y solo puede escribir la suya. 5 criterios enteros de 0 a 20; total = suma (sobre 100).
+    function nota20(n) { return n is int && n >= 0 && n <= 20; }
+    function criteriosOk(c, ids) {
+      return c is map && c.keys().hasOnly(ids) && c.keys().hasAll(ids)
+        && nota20(c[ids[0]]) && nota20(c[ids[1]]) && nota20(c[ids[2]]) && nota20(c[ids[3]]) && nota20(c[ids[4]]);
+    }
+    function sumaCriterios(c, ids) { return c[ids[0]] + c[ids[1]] + c[ids[2]] + c[ids[3]] + c[ids[4]]; }
+    function criteriosCategoria(categoria) {
+      return {
+        'sombrero': ['originalidad', 'construccion', 'transformacion', 'composicion', 'exhibicion'],
+        'tribus': ['identidad', 'estetica', 'actitud', 'contexto', 'comunicacion'],
+        'cosplay': ['fidelidad', 'confeccion', 'interpretacion', 'narrativa', 'ejecucion']
+      }[categoria];
+    }
+    function ingresoPath() { return /databases/$(database)/documents/config/ingreso; }
+    // Solo se califica a quien ya ingresó (orden de ingreso) o está en escena.
+    function yaIngreso(pid) {
+      return (exists(ingresoPath()) && pid in get(ingresoPath()).data.ingresados)
+        || evento().get('enEscena', null) == pid;
+    }
     match /calificaciones/{cid} {
       allow read: if esAdmin() || (esJurado() && resource.data.juradoUid == request.auth.uid);
-      function nota(n) { return n is number && n >= 1 && n <= 10 && n * 2 == int(n * 2); }
       function calificacionValida(d) {
-        let c = d.criterios;
-        let p = get(/databases/$(database)/documents/participantes/$(d.participanteId)).data;
-        let media = (c.vestuario + c.pasarela + c.creatividad + c.identidad) / 4.0;
-        return d.keys().hasOnly(['participanteId','categoria','carreraId','juradoUid','juradoNombre','criterios','total','fecha'])
-          && c.keys().hasOnly(['vestuario','pasarela','creatividad','identidad'])
-          && nota(c.vestuario) && nota(c.pasarela) && nota(c.creatividad) && nota(c.identidad)
-          && d.total is number && d.total == int(media * 100 + 0.5) / 100.0
-          && d.categoria == p.categoria && d.carreraId == p.carreraId && elegible(d.participanteId, p)
+        let ids = criteriosCategoria(d.categoria);
+        let p = get(participantePath(d.participanteId)).data;
+        return d.keys().hasOnly(['participanteId', 'categoria', 'carreraId', 'ciclo', 'formulario', 'juradoUid',
+            'juradoNombre', 'criterios', 'total', 'campo', 'observaciones', 'fecha'])
+          && cat(d.categoria) && d.formulario == d.categoria
+          && criteriosOk(d.criterios, ids) && d.total == sumaCriterios(d.criterios, ids)
+          && texto(d.campo, 0, 120) && texto(d.observaciones, 0, 1000)
+          && d.categoria == p.categoria && d.carreraId == p.carreraId && d.ciclo == p.slot
+          && elegible(d.participanteId, p) && yaIngreso(d.participanteId)
           && d.juradoNombre == perfil().nombre && d.fecha == request.time;
       }
       allow create, update: if esJurado() && padronFijado() && !sellado()
         && cid == request.resource.data.participanteId + '_' + request.auth.uid
         && request.resource.data.juradoUid == request.auth.uid
-        && calificacionValida(request.resource.data)
-        && evento().get('juradoBloqueado', false) == false;
+        && evento().get('juradoBloqueado', false) == false
+        && calificacionValida(request.resource.data);
+    }
+
+    // ---------- Evaluación de Barra (formularios 04–06) ----------
+    // ID = carrera_momento_jurado. Momento 1 Sombrero, 2 Tribus, 3 Cosplay. Solo jurados.
+    match /evaluacionesBarra/{eid} {
+      allow read: if esAdmin() || (esJurado() && resource.data.juradoUid == request.auth.uid);
+      function barraValida(d) {
+        let ids = ['participacion', 'creatividad', 'coordinacion', 'espiritu', 'ambiental'];
+        let insc = get(inscPath(d.carreraId)).data;
+        return d.keys().hasOnly(['carreraId', 'carrera', 'momento', 'categoria', 'juradoUid', 'juradoNombre',
+            'sector', 'criterios', 'total', 'observaciones', 'fecha'])
+          && ((d.momento == 1 && d.categoria == 'sombrero') || (d.momento == 2 && d.categoria == 'tribus')
+            || (d.momento == 3 && d.categoria == 'cosplay'))
+          && criteriosOk(d.criterios, ids) && d.total == sumaCriterios(d.criterios, ids)
+          && texto(d.sector, 0, 80) && texto(d.observaciones, 0, 1000)
+          && insc.estado == 'confirmado' && d.carrera == insc.carrera
+          && d.juradoNombre == perfil().nombre && d.fecha == request.time;
+      }
+      allow create, update: if esJurado() && !sellado()
+        && evento().get('juradoBloqueado', false) == false
+        && eid == request.resource.data.carreraId + '_' + string(request.resource.data.momento) + '_' + request.auth.uid
+        && request.resource.data.juradoUid == request.auth.uid
+        && barraValida(request.resource.data);
     }
 
     // ---------- Miniaturas (160 px) para la votación del público ----------
@@ -456,30 +495,28 @@ service cloud.firestore {
       allow read, write: if esAdmin();
     }
 
-    // ---------- Votos del público: 1 por UID y categoría ----------
-    // ID = categoria_uid  →  imposible votar dos veces en la misma categoría.
-    // Cada voto es un documento independiente (no hay un contador compartido
-    // que se trabe cuando cientos de personas votan a la vez).
+    // ---------- Votos del público (independientes del jurado) ----------
+    // ID = categoria_ambito_uid → 1 voto por dispositivo (sesión anónima), categoría y ámbito.
+    // ámbito: 'final' (al terminar los dos ciclos) | 'c1' / 'c2' (al terminar cada ciclo).
+    // Cada voto es un documento independiente: sin contador compartido que se trabe.
     match /votosCategoria/{vid} {
       allow list: if esAdmin();
-      allow get: if esAdmin() || (logueado() && vid in [
-        'sombrero_' + request.auth.uid, 'cosplay_' + request.auth.uid, 'tribus_' + request.auth.uid
-      ]);
+      allow get: if esAdmin() || (logueado() && vid.split('_').size() == 3 && vid.split('_')[2] == request.auth.uid);
 
       function votoValido() {
         let d = request.resource.data;
-        let cfg = get(/databases/$(database)/documents/config/votacion).data;
-        let part = get(/databases/$(database)/documents/participantes/$(d.participanteId)).data;
+        let cfg = get(votacionPath()).data;
+        let part = get(participantePath(d.participanteId)).data;
         return logueado()
-          && vid == d.categoria + '_' + request.auth.uid
+          && vid == d.categoria + '_' + d.ambito + '_' + request.auth.uid
           && d.uid == request.auth.uid && cat(d.categoria)
           && !sellado() && padronFijado()
-          && d.keys().hasOnly(['categoria', 'participanteId', 'uid', 'fecha', 'ronda'])
-          && d.ronda == cfg.ronda
-          && d.fecha == request.time
-          && cfg.categoria == d.categoria
-          && d.participanteId in cfg.get('ids', [])                         // votación abierta en esa categoría
-          && part.categoria == d.categoria                        // el elegido es de esa categoría
+          && d.keys().hasOnly(['categoria', 'ambito', 'ciclo', 'participanteId', 'uid', 'fecha', 'ronda'])
+          && d.ronda == cfg.ronda && d.fecha == request.time
+          && cfg.categoria == d.categoria && d.ambito == cfg.get('ambito', 'final')
+          && d.participanteId in cfg.get('ids', [])                 // candidato de la ronda abierta
+          && part.categoria == d.categoria
+          && d.ciclo == (d.ambito == 'final' ? null : part.slot)
           && elegible(d.participanteId, part);
       }
       allow create: if votoValido();

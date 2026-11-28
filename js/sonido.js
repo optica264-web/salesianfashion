@@ -46,7 +46,7 @@ export function habilitarSalida(hasta, cargarEfectos = true) {
   }
   if (cargarEfectos && !buscandoEfectos) {
     buscandoEfectos = true;
-    for (const n of ['suspenso', 'ganador']) {
+    for (const n of ['suspenso', 'ganador', 'intermedio']) {
       const url = `assets/audio/${n}.mp3`;
       fetch(url, { method: 'HEAD' }).then((r) => {
         if (!r.ok || !r.headers.get('Content-Type')?.startsWith('audio/')) return;
@@ -88,6 +88,19 @@ function reproducirPista(nombre, { loop = false } = {}) {
     paso();
   };
 }
+
+/**
+ * Música de intermedio (assets/audio/intermedio.mp3) en bucle mientras dure la pausa.
+ * Sale por la misma salida autorizada del proyector; si el archivo no existe, no suena nada.
+ */
+let pararIntermedio = null;
+export function musicaIntermedio(encender) {
+  if (pararIntermedio && pistas.intermedio?.paused) pararIntermedio = null; // se silenció la salida
+  if (encender && audioActivo()) {
+    if (!pararIntermedio) pararIntermedio = reproducirPista('intermedio', { loop: true });
+  } else if (pararIntermedio) { pararIntermedio(); pararIntermedio = null; }
+}
+export const hayMusica = (n) => !!pistas[n];
 
 /** Golpe de redoblante (ruido filtrado) */
 function golpe(t, vol, dur = 0.07, f = 1800) {

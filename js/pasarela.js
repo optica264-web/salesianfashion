@@ -150,11 +150,16 @@ export function ponerEscenaManual(db, pid, omitirAudio = false) {
   });
 }
 
+/** Ámbitos de la votación del público: al final de los dos ciclos o al terminar cada ciclo. */
+export const AMBITOS_VOTO = { final: 'Final (ambos ciclos)', c1: 'Ciclo 1', c2: 'Ciclo 2' };
+
 /**
  * Abre la votación del público de una categoría: publica en config/votacion
  * los candidatos (participantes de carreras confirmadas) con miniaturas.
+ * ambito 'final' = todos los de la categoría; 'c1' / 'c2' = solo los de ese ciclo (cupo).
  */
-export async function abrirVotacionCategoria(db, cat, anterior = null, ejecucion = null) {
+export async function abrirVotacionCategoria(db, cat, anterior = null, ejecucion = null, ambito = 'final', duracionSeg = 0) {
+  if (!AMBITOS_VOTO[ambito]) throw new Error('Ámbito de votación inválido.');
   const refVoto = doc(db, 'config', 'votacion');
   const refEvento = doc(db, 'config', 'evento');
   const refPas = doc(db, 'config', 'pasarela');
@@ -173,7 +178,8 @@ export async function abrirVotacionCategoria(db, cat, anterior = null, ejecucion
   const [inscripciones, participantes] = await Promise.all(['inscripciones', 'participantes'].map(async (nombre) =>
     (await getDocsFromServer(collection(db, nombre))).docs.map((d) => ({ ...d.data(), id: d.id })),
   ));
-  const lista = participantesElegibles(inscripciones, participantes).filter((p) => p.categoria === cat)
+  const lista = participantesElegibles(inscripciones, participantes)
+    .filter((p) => p.categoria === cat && (ambito === 'final' || p.slot === Number(ambito.slice(1))))
     .sort((a, b) => a.carrera.localeCompare(b.carrera) || a.slot - b.slot);
   if (!lista.length) throw new Error('No hay participantes elegibles para esta categoría.');
   const candidatos = new Array(lista.length);
@@ -209,7 +215,9 @@ export async function abrirVotacionCategoria(db, cat, anterior = null, ejecucion
     if ((actual?.ronda || null) !== anterior || (anterior === null && actual?.categoria)) {
       throw new Error('Otra sesión cambió la votación mientras se preparaba la lista.');
     }
-    tx.set(refVoto, { categoria: cat, candidatos, ids: candidatos.map((p) => p.id), ronda, abierta: serverTimestamp() });
+    // duracionSeg > 0: votación con tiempo (el proyector muestra la cuenta regresiva y admin.html la cierra al vencer).
+    tx.set(refVoto, { categoria: cat, ambito, candidatos, ids: candidatos.map((p) => p.id), ronda, abierta: serverTimestamp(),
+      ...(Number(duracionSeg) > 0 ? { duracionSeg: Number(duracionSeg) } : {}) });
     if (pas?.votoPendiente && pas.categoria === cat) tx.update(refPas, { votoPendiente: false });
     return candidatos.length;
   });

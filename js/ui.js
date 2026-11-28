@@ -2,6 +2,7 @@
 //  ui.js — Datos del evento + utilidades de interfaz
 //  No depende de Firebase (la portada lo usa sin conectarse).
 // =============================================================
+import { calificacionValida, promedioBarra } from './formularios.js';
 
 /* ✏️ EDITA AQUÍ los datos visibles del evento */
 export const EVENTO = {
@@ -21,13 +22,7 @@ export const CATEGORIAS = [
 export const CUPOS_POR_CATEGORIA = 2;                 // 2 participantes por categoría
 export const TOTAL_CUPOS = CATEGORIAS.length * CUPOS_POR_CATEGORIA; // 6 por carrera
 
-/* Criterios del jurado (cada uno de 1 a 10) */
-export const CRITERIOS = [
-  { id: 'vestuario', nombre: 'Vestuario y producción' },
-  { id: 'pasarela', nombre: 'Actitud y pasarela' },
-  { id: 'creatividad', nombre: 'Creatividad e innovación' },
-  { id: 'identidad', nombre: 'Fidelidad a la categoría' },
-];
+/* Criterios del jurado: formularios oficiales en js/formularios.js */
 
 /* Lista inicial de carreras (el administrador la edita desde su panel) */
 export const CARRERAS_DEFAULT = [
@@ -36,7 +31,8 @@ export const CARRERAS_DEFAULT = [
   'Psicología', 'Psicomotricidad', 'Trabajo Social', 'Turismo',
 ];
 
-export const PESO_JURADO_DEFAULT = 0.7; // 70 % jurado · 30 % público
+export const PESO_JURADO_DEFAULT = 0.95; // nota de categoría: 95 % jurado · 5 % público (configurable)
+export const PESO_BARRA_DEFAULT = 0.25;  // propuesta del documento: 75 % categoría · 25 % barra (requiere ratificación)
 
 // ---------------- Utilidades DOM ----------------
 export const $ = (s, r = document) => r.querySelector(s);
@@ -192,7 +188,9 @@ export function montarNavbar(activo = '', opciones = {}) {
   const el = document.getElementById('nav');
   if (!el) return;
   const links = [
-    ['gala.html', 'La Gala'], ['votar.html', 'Votar'], ['pantalla.html', 'En vivo'],
+    // "En vivo" (pantalla.html) ya no está en el menú: la pantalla se usa solo en el proyector
+    // (el admin la abre con "🖥 Abrir pantalla gigante"). Así los celulares no la escuchan en vivo.
+    ['gala.html', 'La Gala'], ['votar.html', 'Votar'],
     ...(opciones.salir ? [] : [['login.html', 'Acceso']]),
   ];
   const a = (href, txt, extra = '') =>
@@ -232,40 +230,58 @@ export function participantesElegibles(inscripciones, participantes) {
   return participantes.filter((p) => participanteActivo(p, confirmadas.get(p.carreraId)));
 }
 
-export function calcularRanking(inscripciones, participantes, calificaciones, votos, pesoJurado = PESO_JURADO_DEFAULT) {
+/**
+ * Resultados por categoría. Jurado, público y Barra se calculan por separado
+ * y solo se combinan en la consolidación (porcentajes configurables por el admin):
+ *   notaCategoria = jurado × pesoJurado + público × (1 − pesoJurado)        (sobre 100)
+ *   final         = notaCategoria × (1 − pesoBarra) + barra × pesoBarra   (solo si barraAplicada)
+ * Jurado: promedio de los totales /100 de los formularios oficiales.
+ * Público: votos del participante ÷ votos del más votado de su categoría × 100.
+ * Un empate en la nota final comparte puesto; el sistema no lo desempata.
+ */
+export function calcularRanking(inscripciones, participantes, calificaciones, votos, opciones = {}) {
+  const o = typeof opciones === 'number' ? { pesoJurado: opciones } : opciones;
+  const pesoJurado = o.pesoJurado ?? PESO_JURADO_DEFAULT;
+  const pesoBarra = o.barraAplicada ? (o.pesoBarra ?? PESO_BARRA_DEFAULT) : 0;
+  const ambitos = (o.modoVoto || 'final') === 'ciclo' ? ['c1', 'c2'] : ['final'];
   const elegibles = participantesElegibles(inscripciones, participantes);
   const porId = new Map(elegibles.map((p) => [p.id, p]));
-  const notas = new Map(), conteo = new Map();
+  const notas = new Map(), conteo = new Map(), barras = new Map();
   for (const c of calificaciones) {
     const p = porId.get(c.participanteId);
-    if (!p || c.categoria !== p.categoria || c.carreraId !== p.carreraId
-      || !Number.isFinite(c.total) || c.total < 1 || c.total > 10) continue;
+    if (!p || !calificacionValida(c) || c.categoria !== p.categoria || c.carreraId !== p.carreraId) continue;
     const n = notas.get(p.id) || { suma: 0, cantidad: 0 };
-    n.suma += Math.round(c.total * 100);
-    n.cantidad++;
+    n.suma += c.total; n.cantidad++;
     notas.set(p.id, n);
   }
   for (const v of votos) {
     const p = porId.get(v.participanteId);
-    if (p?.categoria === v.categoria) conteo.set(p.id, (conteo.get(p.id) || 0) + 1);
+    if (p?.categoria === v.categoria && ambitos.includes(v.ambito)) conteo.set(p.id, (conteo.get(p.id) || 0) + 1);
   }
+  const barraDe = (carreraId) => {
+    if (!barras.has(carreraId)) barras.set(carreraId, promedioBarra(o.barra || [], carreraId));
+    return barras.get(carreraId);
+  };
   return Object.fromEntries(CATEGORIAS.map(({ id }) => {
     const grupo = elegibles.filter((p) => p.categoria === id);
     const max = Math.max(0, ...grupo.map((p) => conteo.get(p.id) || 0));
     const filas = grupo.map((p) => {
       const n = notas.get(p.id), votos = conteo.get(p.id) || 0;
-      const juradoProm = n ? n.suma / (100 * n.cantidad) : 0;
-      const publicoProm = max ? 10 * votos / max : 0;
-      return { ...p, juradoProm, nJurado: n?.cantidad || 0, votos, publicoProm,
-        final: juradoProm * pesoJurado + publicoProm * (1 - pesoJurado) };
+      const juradoProm = n ? n.suma / n.cantidad : 0;
+      const publicoProm = max ? 100 * votos / max : 0;
+      const aporteJurado = juradoProm * pesoJurado, aportePublico = publicoProm * (1 - pesoJurado);
+      const notaCategoria = aporteJurado + aportePublico;
+      const barra = barraDe(p.carreraId);
+      const final = notaCategoria * (1 - pesoBarra) + barra.promedio * pesoBarra;
+      return { ...p, juradoProm, nJurado: n?.cantidad || 0, votos, publicoProm, aporteJurado, aportePublico,
+        notaCategoria, barraProm: barra.promedio, barraCompleta: barra.completa, final };
     });
-    // La tolerancia absorbe ruido de coma flotante; el criterio secundario histórico es el número de votos.
-    const compara = (a, b) => Math.abs(a.final - b.final) > 1e-12 ? b.final - a.final : b.votos - a.votos;
-    filas.sort(compara);
+    // La tolerancia solo absorbe ruido de coma flotante.
+    const igual = (a, b) => Math.abs(a.final - b.final) <= 1e-9;
+    filas.sort((a, b) => (igual(a, b) ? 0 : b.final - a.final));
     filas.forEach((f, i) => {
-      f.puesto = f.final > 0 ? (i && compara(f, filas[i - 1]) === 0 ? filas[i - 1].puesto : i + 1) : null;
-      f.empate = f.puesto !== null && ((i > 0 && compara(f, filas[i - 1]) === 0)
-        || (i + 1 < filas.length && compara(f, filas[i + 1]) === 0));
+      f.puesto = f.final > 0 ? (i && igual(f, filas[i - 1]) ? filas[i - 1].puesto : i + 1) : null;
+      f.empate = f.puesto !== null && ((i > 0 && igual(f, filas[i - 1])) || (i + 1 < filas.length && igual(f, filas[i + 1])));
     });
     return [id, filas];
   }));

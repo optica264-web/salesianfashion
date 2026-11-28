@@ -86,7 +86,7 @@
         <article class="card card-hover p-6 reveal">
           <div class="text-3xl">⚖️</div>
           <h3 class="font-semibold mt-3 text-oro2">Puntaje final</h3>
-          <p class="text-white/75 text-sm mt-1"><b id="infPeso">70 % jurado · 30 % público</b>. El favorito del público suma 10 puntos y el resto en proporción a sus votos.</p>
+          <p class="text-white/75 text-sm mt-1"><b id="infPeso">95 % jurado · 5 % público</b>. El jurado califica sobre 100 con los formularios oficiales; el favorito del público obtiene el máximo y el resto en proporción a sus votos.</p>
         </article>
       </div>
     </section>
@@ -155,7 +155,7 @@
   <script type="module">
     window.__paginaLista = true; // solo se ejecuta si todos los archivos importados cargaron bien
     import { montarNavbar, EVENTO, CATEGORIAS, TOTAL_CUPOS, esc, $, activarReveal, cuentaRegresiva, animarNumero } from './js/ui.js';
-    import { db, escucharEvento, escucharVotacion } from './js/core.js';
+    import { db, leerEvento, escucharVotacion } from './js/core.js';
     import { polvoDorado } from './js/fx.js';
     import { doc, onSnapshot } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 
@@ -176,14 +176,16 @@
       </article>`).join('');
     activarReveal();
 
-    // ---- Estado del evento en vivo ----
-    escucharEvento((ev) => {
+    // ---- Estado del evento (una sola lectura) ----
+    // config/evento cambia con cada ingreso a escena; aquí solo se muestran datos que no
+    // cambian durante la gala, así que se lee una vez en lugar de escucharlo en vivo.
+    leerEvento().then((ev) => {
       const abiertas = ev.inscripcionesAbiertas !== false;
       const b = $('#badgeInsc');
       b.textContent = abiertas ? 'Inscripciones abiertas' : 'Inscripciones cerradas';
       b.className = `badge pulso ${abiertas ? 'badge-abierto' : 'badge-rechazado'}`;
       $('#ctaInscribir').textContent = abiertas ? 'Inscribir Carrera →' : 'Panel de encargados →';
-      const pj = Math.round((ev.pesoJurado ?? 0.7) * 100);
+      const pj = Math.round((ev.pesoJurado ?? 0.95) * 100);
       $('#infPeso').textContent = `${pj} % jurado · ${100 - pj} % público`;
     });
 

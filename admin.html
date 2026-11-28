@@ -78,6 +78,16 @@
       </div>
     </section>
 
+    <!-- ===== PARTICIPANTES (los registra la organización) ===== -->
+    <section data-panel="participantes" class="panel hidden space-y-5">
+      <div id="registroPanel"></div>
+    </section>
+
+    <!-- ===== RESULTADOS (jurado, público y barra por separado) ===== -->
+    <section data-panel="resultados" class="panel hidden space-y-5">
+      <div id="resultadosPanel"></div>
+    </section>
+
     <!-- ===== INSCRIPCIONES ===== -->
     <section data-panel="inscripciones" class="panel hidden space-y-4">
       <div id="filtrosInsc" class="flex flex-wrap gap-2"></div>
@@ -141,6 +151,8 @@
         <div class="flex flex-wrap gap-3">
           <button id="csvInsc" class="btn btn-ghost">⬇ Inscripciones y participantes</button>
           <button id="csvRes" class="btn btn-ghost">⬇ Resultados finales</button>
+          <button id="csvJurado" class="btn btn-ghost">⬇ Evaluaciones del jurado</button>
+          <button id="csvBarra" class="btn btn-ghost">⬇ Evaluación de barra</button>
           <button id="zipPistas" class="btn btn-oro">🎵 Todas las pistas</button>
         </div>
         <p id="zipEstado" class="text-xs text-white/50"></p>
@@ -178,9 +190,12 @@
     import { idAleatorio, montarNavbar, CATEGORIAS, CARRERAS_DEFAULT, $, $$, esc, categoria, fmtFecha, fmtNum, toast, calcularRanking, slug, claveTemporal, urlSegura, celdaCsv, participanteActivo, participantesElegibles } from './js/ui.js';
     import { db, auth, CONFIG_LISTO, requiereRol, escucharEvento, escucharDatos, salir, mensajeError, EVENTO_DEFAULT, crearCuentaAuth, fotoDe, descargarPista } from './js/core.js';
     import { ahoraServidor, calibrarReloj, relojCalibrado } from './js/proyeccion.js';
-    import { restanteDe, duracionPara, fmtReloj, crearMotor, abrirVotacionCategoria, ponerEscenaManual } from './js/pasarela.js';
-    import { cerrarResultados, refResultados, publicarConteoVotos } from './js/resultados.js';
-    import { ORDEN_INGRESO, CICLOS, resolverCarreras, construirTurnos, estadoTurno, progresoIngreso, categoriaCompleta, proximosTurnos, ultimoIngresado } from './js/ingreso.js';
+    import { restanteDe, duracionPara, fmtReloj, crearMotor, abrirVotacionCategoria, ponerEscenaManual, AMBITOS_VOTO } from './js/pasarela.js';
+    import { cerrarResultados, refResultados, publicarConteoVotos, opcionesResultado } from './js/resultados.js';
+    import { FORMULARIOS, BARRA, TOTAL_MAX, calificacionValida, totalDe, rankingBarra, momentoDeCategoria } from './js/formularios.js';
+    import { DURACIONES_INTERMEDIO, DURACION_DEFAULT, SUSPENSO_SEG, finIntermedio, restanteSeg, fmtCuenta, barraActiva, votacionVencida, barraVencida } from './js/intermedios.js';
+    import { ORDEN_INGRESO, CICLOS, resolverCarreras, construirTurnos, estadoTurno, progresoIngreso, categoriaCompleta, categoriaCicloCompleta, proximosTurnos, ultimoIngresado, etapaActiva, carrerasDelOrden } from './js/ingreso.js';
+    import { intercambiarCiclos } from './js/registro.js';
     import { refIngreso, iniciarIngreso, accionIngreso } from './js/ingresoControl.js';
     import { sendPasswordResetEmail } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
     import { collection, doc, getDocFromServer, setDoc, updateDoc, onSnapshot, writeBatch, serverTimestamp, runTransaction }
@@ -220,11 +235,11 @@
 
     let evento = {}, inscripciones = [], participantes = [], calificaciones = [], usuarios = [];
     let oficial = null;
-    let votos = [], votacion = { categoria: null, candidatos: [] }, abriendo = null;
+    let votos = [], votacion = { categoria: null, candidatos: [] }, abriendo = null, evalBarra = [];
     let filtroInsc = 'pendiente', filtroCat = 'todas';
 
     // ---------------- Pestañas ----------------
-    const TABS = [['control', '🎬 Control en vivo'], ['inscripciones', '📋 Inscripciones'], ['usuarios', '👥 Usuarios'], ['carreras', '🎓 Carreras'], ['exportar', '⬇ Exportar']];
+    const TABS = [['control', '🎬 Control en vivo'], ['participantes', '🎭 Participantes'], ['resultados', '📊 Resultados'], ['inscripciones', '📋 Inscripciones'], ['usuarios', '👥 Usuarios'], ['carreras', '🎓 Carreras'], ['exportar', '⬇ Exportar']];
     let tab = location.hash.slice(1) || 'control';
     const pintarTabs = () => {
       $('#tabs').innerHTML = TABS.map(([id, t]) => {
@@ -233,14 +248,19 @@
       }).join('');
       $$('#tabs button').forEach((b) => (b.onclick = () => { tab = b.dataset.t; location.hash = tab; pintarTabs(); }));
       $$('.panel').forEach((p) => p.classList.toggle('hidden', p.dataset.panel !== tab));
+      if (tab === 'resultados') pintarResultados();
+      if (tab === 'participantes') pintarRegistro();
     };
 
     // ---------------- CONTROL EN VIVO ----------------
     const confirmarPadron = () => evento.padronFijado
       || confirm('Esta acción fija el padrón de todas las categorías. ¿Continuar?');
     const elegibles = () => participantesElegibles(inscripciones, participantes);
+    // Mientras no haya cierre oficial, el cálculo es provisional con las ponderaciones vigentes.
     const rankingPorCategoria = () => oficial?.porCategoria
-      || calcularRanking(inscripciones, participantes, calificaciones, votos, evento.pesoJurado);
+      || calcularRanking(inscripciones, participantes, calificaciones, votos, { ...opcionesResultado(evento), barra: evalBarra });
+    const ambitosModo = () => (evento.modoVoto === 'ciclo' ? ['c1', 'c2'] : ['final']);
+    const etiquetaAmbito = (a) => (a === 'final' ? 'final' : AMBITOS_VOTO[a] || a);
     const ranking = () => Object.values(rankingPorCategoria()).flat();
 
     function pintarControl() {
@@ -258,13 +278,14 @@
         </div>
         <div class="grid grid-cols-2 gap-3 mt-5 text-center">
           <div class="card p-3"><p class="text-[10px] uppercase tracking-widest text-white/45">Jurados que calificaron</p><p class="font-display text-3xl text-oro">${p.nJurado}</p></div>
-          <div class="card p-3"><p class="text-[10px] uppercase tracking-widest text-white/45">Promedio jurado</p><p class="font-display text-3xl">${fmtNum(p.juradoProm)}</p></div>
+          <div class="card p-3"><p class="text-[10px] uppercase tracking-widest text-white/45">Promedio jurado</p><p class="font-display text-3xl">${fmtNum(p.juradoProm)}<span class="text-sm text-white/40"> /${TOTAL_MAX}</span></p></div>
         </div>
 `
         : `<div class="text-center py-6"><p class="text-4xl">🎬</p><p class="font-display text-2xl mt-2">Nadie en escena</p>
            <p class="text-white/50 text-sm mt-1">Elige un participante de la lista de abajo.</p></div>`;
       $('#btnRetirar')?.addEventListener('click', () => ponerEscenaManual(db, null).catch(err));
       pintarVotacion(filas);
+      pintarResultados();
 
       // Interruptores
       const sw = (id, txt, on) => `
@@ -272,7 +293,9 @@
           <span class="font-medium text-sm">${txt}</span>
           <span class="w-12 h-7 rounded-full p-1 transition shrink-0 ${on ? 'bg-oro' : 'bg-white/15'}"><span class="block w-5 h-5 rounded-full bg-noche transition ${on ? 'translate-x-5' : ''}"></span></span>
         </button>`;
-      const pj = Math.round((evento.pesoJurado ?? 0.7) * 100);
+      const op = opcionesResultado(evento);
+      const pj = Math.round(op.pesoJurado * 100), pb = Math.round(op.pesoBarra * 100);
+      const sellado = !!evento.resultadosCerrados;
       $('#interruptores').innerHTML = `
         <h3 class="font-display text-xl">Ajustes en vivo</h3>
         ${evento.padronFijado ? '<p class="text-xs text-amber-300">Padrón fijado. La elegibilidad ya no se puede cambiar.</p>' : ''}
@@ -281,8 +304,18 @@
         ${sw('juradoBloqueado', 'Bloquear jurado', !!evento.juradoBloqueado)}
         ${sw('edicionAbierta', 'Encargados pueden editar', evento.edicionAbierta !== false)}
         ${sw('musicaEnPantalla', 'Música en la pantalla gigante', evento.musicaEnPantalla !== false)}
-        <div><label class="label !mb-1">Peso del jurado: <span class="text-oro2">${pj} %</span> · público ${100 - pj} %</label>
-          <input id="rPeso" type="range" min="50" max="100" step="5" value="${pj}" class="rango" style="--p:${((pj - 50) / 50) * 100}%" ${evento.resultadosCerrados ? 'disabled' : ''}></div>
+        <div class="linea-oro opacity-40"></div>
+        <p class="text-[11px] uppercase tracking-widest text-white/45">Ponderación${sellado ? ' · fijada en el cierre' : ''}</p>
+        <div><label class="label !mb-1">Nota de categoría: jurado <span class="text-oro2">${pj} %</span> · público <span class="text-oro2">${100 - pj} %</span></label>
+          <input id="rPeso" type="range" min="50" max="100" step="1" value="${pj}" class="rango" style="--p:${((pj - 50) / 50) * 100}%" ${sellado ? 'disabled' : ''}></div>
+        <div><label class="label !mb-1" for="selModoVoto">Voto del público</label>
+          <select id="selModoVoto" class="input !py-2 text-sm" ${sellado ? 'disabled' : ''}>
+            <option value="final" ${op.modoVoto === 'final' ? 'selected' : ''}>1 por categoría al final de los dos ciclos (3 votos)</option>
+            <option value="ciclo" ${op.modoVoto === 'ciclo' ? 'selected' : ''}>1 por categoría en cada ciclo (6 votos)</option>
+          </select></div>
+        <p class="text-[11px] text-white/55">📣 La Barra tiene su propio premio: no se suma a la nota de los participantes.</p>
+        ${op.barraAplicada ? `<p class="text-xs text-amber-300">⚠️ La Barra está aplicada a la nota de los participantes (${pb} %).
+          <button id="btnQuitarBarra" class="underline" ${sellado ? 'disabled' : ''}>Quitarla</button></p>` : ''}
         <div class="linea-oro opacity-40"></div>
         <button id="btnCerrarResultados" class="btn btn-ghost w-full" ${oficial ? 'disabled' : ''}>
           ${oficial ? 'Resultados oficiales cerrados' : evento.resultadosCerrados ? 'Completar instantánea oficial' : 'Cerrar resultados oficialmente'}</button>
@@ -290,11 +323,17 @@
           ${evento.fase === 'ganadores' ? '↩ Volver a modo gala' : '🏆 Revelar ganadores en pantalla'}</button>`;
       $$('[data-sw]').forEach((b) => (b.onclick = () => {
         const k = b.dataset.sw;
-        const actual = k === 'juradoBloqueado' ? evento[k] === true : evento[k] !== false;
-        if (k === 'juradoBloqueado' && evento.resultadosCerrados) return;
+        const actual = ['juradoBloqueado', 'barraAplicada'].includes(k) ? evento[k] === true : evento[k] !== false;
+        if (['juradoBloqueado', 'barraAplicada'].includes(k) && evento.resultadosCerrados) return;
+        if (k === 'barraAplicada' && !actual && !confirm(`La ponderación de Barra está sujeta a ratificación. ¿Aplicar ${pb} % de Barra en la nota final?`)) return;
         cambiar({ [k]: !actual });
       }));
       $('#rPeso').onchange = (e) => cambiar({ pesoJurado: Number(e.target.value) / 100 });
+      $('#btnQuitarBarra')?.addEventListener('click', () => cambiar({ barraAplicada: false }));
+      $('#selModoVoto').onchange = (e) => {
+        if (votacion.categoria && !confirm('Hay una votación abierta. El cambio se aplica a las próximas aperturas y al cálculo. ¿Continuar?')) { e.target.value = op.modoVoto; return; }
+        cambiar({ modoVoto: e.target.value });
+      };
       $('#btnCerrarResultados').onclick = async (e) => {
         if (!confirm('El cierre es definitivo. ¿Fijar los resultados oficiales?')) return;
         e.target.disabled = true;
@@ -304,11 +343,11 @@
       };
       $('#btnFase').onclick = async () => {
         const revelar = evento.fase !== 'ganadores';
-        if (revelar && !confirm('¿Revelar el podio de ganadores en la pantalla gigante?')) return;
+        if (revelar && !confirm(`¿Revelar a los ganadores? La pantalla mostrará ${SUSPENSO_SEG} s de suspenso y luego el podio.`)) return;
         if (revelar && !oficial) return toast('Cierra oficialmente los resultados antes de revelar el podio.', 'info');
         try {
           const lote = writeBatch(db);
-          lote.set(refEvento, { fase: revelar ? 'ganadores' : 'gala' }, { merge: true });
+          lote.set(refEvento, { fase: revelar ? 'ganadores' : 'gala', ...(revelar ? { suspensoSeg: SUSPENSO_SEG, intermedio: null } : {}) }, { merge: true });
           if (revelar) lote.set(doc(db, 'config', 'ranking'), {
             oficial: true,
             porCategoria: oficial.podio,
@@ -491,7 +530,8 @@
       const d = ingreso;
       const plan = d ? null : planPropuesto();
       // Sin cambios relevantes no se redibuja (evita perder clics mientras llegan votos).
-      const firma = JSON.stringify([d?.id, d?.revision, ingresoOcupado, votacion.categoria, abriendo, evento.resultadosCerrados,
+      const firma = JSON.stringify([d?.id, d?.revision, ingresoOcupado, votacion.categoria, votacion.ambito, evento.modoVoto, abriendo, evento.resultadosCerrados,
+        evento.intermedio?.momento, evento.intermedio?.inicio?.seconds, durIntermedio,
         evento.padronFijado, !!pas?.activa, plan?.turnos, plan?.problemas, d && ultimoIngresado(d.historial) === evento.enEscena]);
       if (firma === firmaIngreso) return;
       firmaIngreso = firma;
@@ -540,8 +580,11 @@
       const ultimoTurno = ultimo ? d.turnos[ultimo.i] : null;
       const p = t ? partDe(t.pid) : null;
       const totalCat = t ? d.turnos.filter((x) => x.ciclo === t.ciclo && x.categoria === t.categoria).length : 0;
-      const listasVoto = ORDEN_INGRESO.map((b) => b.categoria)
-        .filter((cat) => categoriaCompleta(d, cat) && votacion.categoria !== cat && !evento.resultadosCerrados);
+      // Votación del público lista para abrir: al completar la categoría (final) o cada ciclo (por ciclo).
+      const listasVoto = evento.resultadosCerrados ? [] : ORDEN_INGRESO.map((b) => b.categoria).flatMap((cat) => (evento.modoVoto === 'ciclo'
+        ? [1, 2].filter((n) => categoriaCicloCompleta(d, cat, n)).map((n) => [cat, `c${n}`])
+        : categoriaCompleta(d, cat) ? [[cat, 'final']] : []))
+        .filter(([cat, amb]) => !(votacion.categoria === cat && (votacion.ambito || 'final') === amb));
       const deshabilitar = ingresoOcupado || !!bloqueo ? 'disabled' : '';
 
       box.innerHTML = `
@@ -576,8 +619,9 @@
           </div>`}
         <p class="text-sm text-white/60 mt-4">En escena: ${enEscena ? `<b class="text-white">${esc(enEscena.nombre)}</b> · ${esc(enEscena.carrera)}${enEscenaPid !== evento.enEscena ? ' <span class="text-amber-300 text-xs">(retirado de la pantalla)</span>' : ''}` : '<span class="text-white/45">nadie todavía</span>'}</p>
         ${fin && ultimo ? `<button id="ingDeshacer" class="btn btn-ghost btn-sm mt-3" ${deshabilitar}>↺ Deshacer último (${esc(ultimoTurno.nombre)})</button>` : ''}
-        ${listasVoto.length ? `<div class="flex flex-wrap gap-2 mt-4">${listasVoto.map((cat) => `
-          <button data-ing-voto="${cat}" class="btn btn-ghost btn-sm" ${votacion.categoria || abriendo ? 'disabled' : ''}>🗳 ${esc(categoria(cat).nombre)} completa · abrir votación</button>`).join('')}</div>` : ''}
+        ${listasVoto.length ? `<div class="flex flex-wrap gap-2 mt-4">${listasVoto.map(([cat, amb]) => `
+          <button data-ing-voto="${cat}" data-ambito="${amb}" class="btn btn-ghost btn-sm" ${votacion.categoria || abriendo ? 'disabled' : ''}>🗳 ${esc(categoria(cat).nombre)}${amb === 'final' ? ' completa' : ' · ' + esc(AMBITOS_VOTO[amb]) + ' completo'} · abrir votación</button>`).join('')}</div>` : ''}
+        ${pintarMomentosBarra(d)}
         ${listaTurnos(d, d.turnos)}
         <details class="mt-5"><summary class="text-xs text-white/50 cursor-pointer">Opciones avanzadas</summary>
           <p class="text-[11px] text-white/45 mt-2">Reiniciar genera un plan nuevo con los participantes actuales y descarta el registro de ingresos.</p>
@@ -602,7 +646,9 @@
       $('#ingDeshacer')?.addEventListener('click', () => {
         if (confirm(`¿Deshacer el último registro (${ultimoTurno.nombre})? El turno volverá a quedar pendiente.`)) ejecutar('deshacer', ultimo.pid, ultimoTurno.nombre);
       });
-      $$('[data-ing-voto]').forEach((b) => (b.onclick = () => abrirVotacion(b.dataset.ingVoto)));
+      $$('[data-ing-voto]').forEach((b) => (b.onclick = () => abrirVotacion(b.dataset.ingVoto, b.dataset.ambito)));
+      $$('[data-barra-abrir]').forEach((b) => (b.onclick = () => abrirMomentoBarra(b.dataset.barraAbrir)));
+      $('#barraTerminar')?.addEventListener('click', () => { if (confirm('¿Terminar el momento de Barra ahora?')) cambiar({ intermedio: null }); });
       $('#ingReiniciar').onclick = async () => {
         if (!confirm('¿Reiniciar el orden de ingreso? Se perderá el registro de quién ya ingresó.')) return;
         if (!confirm('Confirma otra vez: el recorrido volverá al Ciclo 1 desde el primer turno.')) return;
@@ -623,55 +669,121 @@
     }, 250);
 
     function pintarVotacion(filas) {
-
-      const abierta = votacion.categoria;
+      // Votos del público: independientes del jurado. Se cuentan solo los del modo vigente.
+      const abierta = votacion.categoria, ambitoAbierto = votacion.ambito || 'final';
+      const ambitos = ambitosModo();
       $('#votacionPublico').innerHTML = `
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div><h2 class="font-display text-2xl">Votación del público</h2>
-            </div>
-          ${abierta ? `<span class="badge badge-vivo pulso">Abierta: ${esc(categoria(abierta).nombre)}</span>` : '<span class="badge badge-pendiente">Cerrada</span>'}
+            <p class="text-xs text-white/50 mt-1">${evento.modoVoto === 'ciclo' ? '1 voto por categoría en cada ciclo' : '1 voto por categoría al terminar los dos ciclos'} · se abre al completar la categoría</p></div>
+          ${abierta ? `<span class="badge badge-vivo pulso">Abierta: ${esc(categoria(abierta).nombre)} · ${esc(etiquetaAmbito(ambitoAbierto))}</span>` : '<span class="badge badge-pendiente">Cerrada</span>'}
+        </div>
+        <div class="flex flex-wrap items-center gap-3 mt-3 text-xs text-white/60">
+          <label>⏱ Duración de cada intermedio (votación y Barra):
+            <select id="selDurIntermedio" class="input !w-auto !py-1 !text-xs ml-1">${DURACIONES_INTERMEDIO.map((s) => `<option value="${s}" ${s === durIntermedio ? 'selected' : ''}>${fmtCuenta(s)} min</option>`).join('')}</select></label>
+          ${abierta && votacion.duracionSeg ? '<span>Cierra sola en <b id="cuentaVotoAdmin" class="text-oro2 tabular-nums"></b> · suena la música en el proyector</span>' : ''}
         </div>
         <div class="grid md:grid-cols-3 gap-4 mt-5">
           ${CATEGORIAS.map((c) => {
             const cand = filas.filter((r) => r.categoria === c.id).sort((a, b) => b.votos - a.votos);
-            const total = votos.filter((v) => v.categoria === c.id).length;
+            const total = votos.filter((v) => v.categoria === c.id && ambitos.includes(v.ambito)).length;
             const max = Math.max(1, ...cand.map((r) => r.votos));
             const esta = abierta === c.id;
+            const botones = ambitos.map((amb) => `<button data-abrir="${c.id}" data-ambito="${amb}" class="btn btn-oro btn-sm w-full mt-2"
+                ${!cand.length || abriendo || evento.resultadosCerrados ? 'disabled' : ''}>${abriendo === c.id ? 'Preparando…' : `🗳 Abrir votación${amb === 'final' ? '' : ' · ' + esc(AMBITOS_VOTO[amb])}`}</button>`).join('');
             return `<div class="rounded-2xl border ${esta ? 'border-neonr/60 bg-neonr/5' : 'border-white/10 bg-black/20'} p-4">
               <div class="flex items-center justify-between"><p class="font-semibold text-oro2">${c.icono} ${c.nombre}</p>
                 <span class="font-display text-2xl tabular-nums">${total}<span class="text-xs text-white/45 font-sans"> votos</span></span></div>
               <div class="mt-3 space-y-1.5 max-h-48 overflow-y-auto scroll-fino pr-1">
-                ${cand.map((r) => `<div class="text-xs"><div class="flex justify-between gap-2"><span class="truncate">${esc(r.nombre)}</span><b class="tabular-nums">${r.votos}</b></div>
+                ${cand.map((r) => `<div class="text-xs"><div class="flex justify-between gap-2"><span class="truncate">${esc(r.nombre)} <span class="text-white/40">· C${Number(r.slot)}</span></span><b class="tabular-nums">${r.votos}</b></div>
                   <div class="barra !h-1 mt-0.5"><span style="width:${(r.votos / max) * 100}%"></span></div></div>`).join('') || '<p class="text-xs text-white/40">Sin participantes confirmados</p>'}
               </div>
-              ${esta ? `<button data-cerrar="${c.id}" class="btn btn-peligro btn-sm w-full mt-4">■ Cerrar votación</button>`
-                : `<button data-abrir="${c.id}" class="btn btn-oro btn-sm w-full mt-4" ${!cand.length || abriendo || evento.resultadosCerrados ? 'disabled' : ''}>${abriendo === c.id ? 'Preparando…' : '🗳 Abrir votación'}</button>`}
+              <div class="mt-2">${esta ? `<button data-cerrar="${c.id}" class="btn btn-peligro btn-sm w-full mt-2">■ Cerrar votación (${esc(etiquetaAmbito(ambitoAbierto))})</button>` : botones}</div>
             </div>`;
           }).join('')}
         </div>`;
-      $$('[data-abrir]').forEach((b) => (b.onclick = () => abrirVotacion(b.dataset.abrir)));
+      $('#selDurIntermedio').onchange = (e) => { durIntermedio = Number(e.target.value); pintarIngreso(); };
+      $$('[data-abrir]').forEach((b) => (b.onclick = () => abrirVotacion(b.dataset.abrir, b.dataset.ambito)));
       $$('[data-cerrar]').forEach((b) => (b.onclick = () => {
-        if (!confirm('¿Cerrar la votación? El público ya no podrá votar en esta categoría.')) return;
-        const ronda = votacion.ronda || null;
-        runTransaction(db, async (tx) => {
-          const actual = (await tx.get(refVotacion)).data();
-          if (!actual?.categoria || (actual.ronda || null) !== ronda) throw new Error('La votación cambió en otra sesión.');
-          tx.set(refVotacion, { categoria: null, candidatos: [], ids: [], cerrada: serverTimestamp() });
-        }).catch(err);
+        if (!confirm('¿Cerrar la votación? El público ya no podrá votar en esta ronda.')) return;
+        cerrarVotacion(votacion.ronda || null).catch(err);
       }));
+      actualizarCuentasAdmin();
     }
+
+    /** Cierra la ronda abierta (botón o tiempo cumplido). Misma transacción que antes. */
+    function cerrarVotacion(ronda) {
+      return runTransaction(db, async (tx) => {
+        const actual = (await tx.get(refVotacion)).data();
+        if (!actual?.categoria || (actual.ronda || null) !== ronda) throw new Error('La votación cambió en otra sesión.');
+        tx.set(refVotacion, { categoria: null, candidatos: [], ids: [], cerrada: serverTimestamp() });
+      });
+    }
+
+    // =============================================================
+    //  INTERMEDIOS CON MÚSICA
+    //  · Votación con tiempo: al vencer, este panel la cierra (una vez).
+    //  · Momento de Barra (al terminar cada categoría en el ciclo 2): config/evento.intermedio.
+    //  El proyector pone la música y la cuenta regresiva; no hay lecturas extra.
+    // =============================================================
+    let durIntermedio = DURACION_DEFAULT, cerrandoRonda = null, cerrandoBarra = null;
+    const ahoraEvento = () => (relojCalibrado() ? ahoraServidor() : Date.now());
+    function pintarMomentosBarra(d) {
+      const b = barraActiva(evento);
+      if (b) {
+        return `<div class="rounded-2xl border border-oro/50 bg-oro/5 p-4 mt-4">
+          <p class="font-semibold text-oro2">📣 Momento de Barra ${Number(b.momento)} · ${esc(categoria(b.categoria).nombre)} en curso</p>
+          <p class="text-xs text-white/60 mt-1">El jurado evalúa a las barras y suena la música en el proyector. Termina en <b id="cuentaBarraAdmin" class="text-oro2 tabular-nums"></b>.</p>
+          <button id="barraTerminar" class="btn btn-ghost btn-sm mt-3">■ Terminar momento de Barra</button></div>`;
+      }
+      // Cada categoría habilita su momento de Barra al terminar su ciclo 2.
+      const listas = ORDEN_INGRESO.map((x) => x.categoria).filter((cat) => categoriaCicloCompleta(d, cat, 2));
+      if (!listas.length || evento.resultadosCerrados) return '';
+      return `<div class="flex flex-wrap gap-2 mt-3">${listas.map((cat) => `
+        <button data-barra-abrir="${cat}" class="btn btn-ghost btn-sm">📣 Barra · Momento ${momentoDeCategoria(cat)} (${esc(categoria(cat).nombre)}) · abrir ${fmtCuenta(durIntermedio)} min</button>`).join('')}</div>`;
+    }
+    function abrirMomentoBarra(cat) {
+      if (barraActiva(evento) && !confirm('Ya hay un momento de Barra en curso. ¿Reemplazarlo?')) return;
+      cambiar({ intermedio: { tipo: 'barra', momento: momentoDeCategoria(cat), categoria: cat, inicio: serverTimestamp(), duracionSeg: durIntermedio } });
+      toast(`Momento de Barra ${momentoDeCategoria(cat)} abierto (${fmtCuenta(durIntermedio)} min).`);
+    }
+    function actualizarCuentasAdmin() {
+      const ahora = ahoraEvento();
+      const cv = document.getElementById('cuentaVotoAdmin');
+      if (cv) cv.textContent = fmtCuenta(restanteSeg(finIntermedio(votacion.abierta, votacion.duracionSeg), ahora) ?? 0);
+      const b = barraActiva(evento), cb = document.getElementById('cuentaBarraAdmin');
+      if (cb && b) cb.textContent = fmtCuenta(restanteSeg(finIntermedio(b.inicio, b.duracionSeg), ahora) ?? 0);
+    }
+    // Revisión cada segundo (sin lecturas): cuentas en pantalla y cierres automáticos.
+    setInterval(() => {
+      const ahora = ahoraEvento();
+      actualizarCuentasAdmin();
+      if (votacionVencida(votacion, ahora) && cerrandoRonda !== votacion.ronda) {
+        cerrandoRonda = votacion.ronda;
+        cerrarVotacion(votacion.ronda)
+          .then(() => toast('Tiempo cumplido: votación cerrada automáticamente.', 'info'))
+          .catch((e) => console.warn('Cierre automático de votación:', e.message));
+      }
+      const b = barraActiva(evento);
+      if (barraVencida(evento, ahora) && cerrandoBarra !== b.inicio.seconds) {
+        cerrandoBarra = b.inicio.seconds;
+        cambiar({ intermedio: null });
+        toast('Tiempo cumplido: momento de Barra terminado.', 'info');
+      }
+    }, 1000);
 
     /**
      * Abre la votación de una categoría: publica en config/votacion la lista de
      * candidatos CON miniaturas (160 px). Así cada celular descarga todo en UNA lectura.
+     * ambito: 'final' (todos los de la categoría) | 'c1' | 'c2' (solo los de ese ciclo).
      */
-    async function abrirVotacion(cat) {
-      if (votacion.categoria && votacion.categoria !== cat && !confirm(`Se cerrará la votación de ${categoria(votacion.categoria).nombre}. ¿Continuar?`)) return;
+    async function abrirVotacion(cat, ambito = 'final') {
+      if (votacion.categoria && !confirm(`Se cerrará la votación abierta (${categoria(votacion.categoria).nombre}). ¿Continuar?`)) return;
       if (!confirmarPadron()) return;
       abriendo = cat; pintarControl();
       try {
-        const n = await abrirVotacionCategoria(db, cat, votacion.ronda || null);
-        toast(`Votación abierta: ${categoria(cat).nombre} (${n} candidatos)`);
+        const n = await abrirVotacionCategoria(db, cat, votacion.ronda || null, null, ambito, durIntermedio);
+        toast(`Votación abierta: ${categoria(cat).nombre} · ${etiquetaAmbito(ambito)} (${n} candidatos) · ${fmtCuenta(durIntermedio)} min`);
       } catch (e) { toast(mensajeError(e), 'error'); }
       abriendo = null; pintarControl();
     }
@@ -769,6 +881,231 @@
     }
     $('#visor').onclick = (e) => { if (e.target.id === 'visor') $('#visor').classList.add('hidden'); };
     $('#filtroCat').onchange = (e) => { filtroCat = e.target.value; pintarControl(); };
+
+    // =============================================================
+    //  PARTICIPANTES — los registra la organización
+    //  Solo las carreras del orden de ingreso y solo en las categorías donde
+    //  ingresan. Participante 1 → ciclo 1; participante 2 → ciclo 2.
+    // =============================================================
+    function pintarRegistro() {
+      if (tab !== 'participantes') return;
+      const box = $('#registroPanel');
+      const orden = carrerasDelOrden(listaCarreras().map((nombre) => ({ id: slug(nombre), nombre })));
+      const cats = ORDEN_INGRESO.map((b) => b.categoria);
+      let registrados = 0, cupos = 0, confirmadas = 0;
+      const filas = orden.map((o) => {
+        const insc = o.carreraId ? inscripciones.find((i) => i.id === o.carreraId) : null;
+        const ps = insc ? participantes.filter((q) => participanteActivo(q, insc)) : [];
+        cupos += o.categorias.length * CICLOS;
+        registrados += ps.filter((q) => o.categorias.includes(q.categoria)).length;
+        if (insc?.estado === 'confirmado') confirmadas++;
+        const estado = !insc ? '<span class="badge badge-pendiente">Sin registrar</span>'
+          : insc.estado === 'confirmado' ? '<span class="badge badge-confirmado">✓ Confirmada</span>'
+          : insc.estado === 'rechazado' ? '<span class="badge badge-rechazado">Observada</span>'
+          : '<span class="badge badge-pendiente">Pendiente</span>';
+        const celdas = cats.map((cat) => {
+          if (!o.categorias.includes(cat)) return '<td class="celda-falta">No ingresa</td>';
+          const hay = ps.some((x) => x.categoria === cat);
+          return `<td>${Array.from({ length: CICLOS }, (_, k) => k + 1).map((ciclo) => {
+            const q = ps.find((x) => x.categoria === cat && x.slot === ciclo);
+            return `<p class="${q ? '' : 'celda-falta'}">C${ciclo} · ${q ? `${esc(q.nombre)}${q.tieneFoto ? '' : ' <span class="text-amber-300" title="Sin foto">📷?</span>'}${q.tienePista ? ' 🎵' : ' <span class="text-white/35" title="Sin pista">♪?</span>'}` : '—'}</p>`;
+          }).join('')}${hay && !evento.padronFijado ? `<button data-swap="${esc(insc.id)}" data-cat="${cat}" class="text-[11px] text-oro2 underline mt-1" title="Intercambiar quién ingresa en el ciclo 1 y en el ciclo 2">⇄ Intercambiar ciclos</button>` : ''}</td>`;
+        }).join('');
+        const enlace = o.carreraId ? `panel.html?carrera=${encodeURIComponent(o.carreraId)}&nombre=${encodeURIComponent(o.carrera)}` : '';
+        const acciones = o.carreraId
+          ? `<a href="${esc(enlace)}" class="btn ${insc ? 'btn-ghost' : 'btn-oro'} btn-sm whitespace-nowrap">${insc ? '✎ Editar' : '＋ Registrar'}</a>
+             ${insc && insc.estado !== 'confirmado' ? `<button data-reg-confirmar="${esc(insc.id)}" class="btn btn-oro btn-sm mt-2 whitespace-nowrap" ${evento.padronFijado ? 'disabled' : ''}>✓ Confirmar</button>` : ''}`
+          : '';
+        return `<tr><td><p class="font-semibold">${esc(o.carrera)}</p>
+            ${o.problema ? `<p class="text-[11px] text-[#ff9db0]">⚠️ ${esc(o.etiqueta)}: ${esc(o.problema)} Revisa la pestaña Carreras.</p>` : ''}
+            <div class="mt-1">${estado}</div></td>${celdas}<td>${acciones}</td></tr>`;
+      }).join('');
+      box.innerHTML = `
+        <div class="card p-5">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div><h2 class="font-display text-2xl">Participantes por carrera</h2>
+              <p class="text-xs text-white/55 mt-1">La organización registra a los participantes de las carreras del orden de ingreso.
+                En cada categoría: participante 1 → ciclo 1, participante 2 → ciclo 2.</p></div>
+            <span class="badge ${registrados === cupos ? 'badge-confirmado' : 'badge-pendiente'}">${registrados} / ${cupos} cupos</span>
+          </div>
+          <p class="text-xs text-white/60 mt-3">${confirmadas} de ${orden.length} carreras confirmadas.
+            ${evento.padronFijado ? '<b class="text-amber-300">Padrón fijado:</b> ya no se pueden agregar ni reemplazar participantes; solo corregir la presentación y la pista.'
+              : 'Las carreras registradas aquí quedan confirmadas y entran al orden de ingreso.'}</p>
+          <div class="tabla-scroll mt-4"><table class="tabla-res">
+            <thead><tr><th>Carrera</th>${cats.map((cat) => `<th>${categoria(cat).icono} ${esc(categoria(cat).nombre)}</th>`).join('')}<th></th></tr></thead>
+            <tbody>${filas}</tbody></table></div>
+          <p class="text-[11px] text-white/45 mt-3">Registra a los participantes sin preocuparte del orden: con ⇄ decides quién ingresa en el ciclo 1 y quién en el ciclo 2 (antes de iniciar el ingreso).
+            📷? = sin foto · ♪? = sin pista: ambas se pueden agregar después. Los encargados de carrera solo consultan su carrera.</p>
+        </div>`;
+      $$('[data-swap]').forEach((b) => (b.onclick = async () => {
+        const id = b.dataset.swap, cat = b.dataset.cat;
+        const insc = inscripciones.find((i) => i.id === id);
+        const q = (slot) => participantes.find((x) => x.id === insc?.cupos?.[`${cat}_${slot}`]);
+        const [uno, dos] = [q(1), q(2)];
+        const texto = uno && dos ? `${uno.nombre} pasará al ciclo 2 y ${dos.nombre} al ciclo 1.`
+          : `${(uno || dos).nombre} pasará al ciclo ${uno ? 2 : 1}.`;
+        if (!confirm(`¿Intercambiar ciclos en ${categoria(cat).nombre} (${insc.carrera})? ${texto}`)) return;
+        b.disabled = true; b.textContent = 'Intercambiando…';
+        try {
+          const fallos = await intercambiarCiclos(db, { carreraId: id, categoria: cat, usuario: { uid: user.uid, email: user.email },
+            onProgreso: (t) => { b.textContent = t; } });
+          toast(fallos.length ? `Ciclos intercambiados, pero no se copió la pista de ${fallos.map((f) => f.nombre).join(', ')} (${fallos[0].motivo}). Súbela de nuevo.`
+            : 'Ciclos intercambiados.', fallos.length ? 'error' : 'ok', fallos.length ? 9000 : 3800);
+        } catch (e) { toast(mensajeError(e), 'error'); pintarRegistro(); }
+      }));
+      $$('[data-reg-confirmar]').forEach((b) => (b.onclick = async () => {
+        const id = b.dataset.regConfirmar;
+        if (!confirm('¿Confirmar la carrera? Sus participantes entrarán al orden de ingreso.')) return;
+        try {
+          await sincronizarCatalogo((lote) => {
+            lote.update(doc(db, 'inscripciones', id), { estado: 'confirmado', motivo: '', revisado: serverTimestamp() });
+            return inscripciones.map((i) => (i.id === id ? { ...i, estado: 'confirmado' } : i));
+          });
+          toast('Carrera confirmada.');
+        } catch (e) { toast(mensajeError(e), 'error'); }
+      }));
+    }
+
+    // =============================================================
+    //  RESULTADOS — jurado, público y barra por separado + consolidación
+    //  Antes del cierre oficial todo es provisional (cálculo en vivo).
+    // =============================================================
+    let resCat = ORDEN_INGRESO[0].categoria, resCiclo = 0;
+    function jurados() {
+      const porUid = new Map(usuarios.filter((u) => u.rol === 'jurado').map((u) => [u.id, u.nombre || u.email || 'Jurado']));
+      for (const c of [...calificaciones, ...evalBarra]) if (c.juradoUid && !porUid.has(c.juradoUid)) porUid.set(c.juradoUid, c.juradoNombre || 'Jurado');
+      return [...porUid].map(([id, nombre]) => ({ id, nombre })).sort((a, b) => a.nombre.localeCompare(b.nombre));
+    }
+    const fmt1 = (n) => fmtNum(n, 1), fmt2 = (n) => fmtNum(n, 2);
+    const pct = (x) => `${Math.round(x * 100)} %`;
+    function yaIngresaron() {
+      const s = new Set(ingreso?.ingresados || []);
+      if (evento.enEscena) s.add(evento.enEscena);
+      calificaciones.forEach((c) => s.add(c.participanteId));
+      return s;
+    }
+
+    function pintarResultados() {
+      if (tab !== 'resultados') return;
+      const box = $('#resultadosPanel');
+      const op = opcionesResultado(oficial || evento);
+      const js = jurados();
+      const orden = new Map((ingreso?.turnos || []).filter((x) => x.pid).map((x, i) => [x.pid, i]));
+      const enCiclo = (p) => !resCiclo || p.slot === resCiclo;
+      const lista = elegibles().filter((p) => p.categoria === resCat && enCiclo(p))
+        .sort((a, b) => (orden.get(a.id) ?? 999) - (orden.get(b.id) ?? 999) || a.slot - b.slot || a.carrera.localeCompare(b.carrera));
+      const ingresaron = yaIngresaron();
+      const cals = calificaciones.filter(calificacionValida);
+      const calDe = new Map(cals.map((c) => [`${c.participanteId}_${c.juradoUid}`, c]));
+      const filas = (rankingPorCategoria()[resCat] || []).filter(enCiclo);
+      const filaDe = new Map(filas.map((f) => [f.id, f]));
+      const ambitos = op.modoVoto === 'ciclo' ? ['c1', 'c2'] : ['final'];
+      const votosCat = votos.filter((v) => v.categoria === resCat && ambitos.includes(v.ambito));
+      const totalVotosCat = votosCat.length;
+      const esperadas = lista.filter((p) => ingresaron.has(p.id)).length * js.length;
+      const hechas = lista.reduce((s, p) => s + js.filter((j) => calDe.has(`${p.id}_${j.id}`)).length, 0);
+      const pendientesPorJurado = js.map((j) => ({ ...j, faltan: lista.filter((p) => ingresaron.has(p.id) && !calDe.has(`${p.id}_${j.id}`)) }));
+      const carrerasConf = inscripciones.filter((i) => i.estado === 'confirmado').sort((a, b) => a.carrera.localeCompare(b.carrera));
+      const barraValidas = evalBarra.filter((e) => BARRA[e.momento] && totalDe(BARRA[e.momento], e.criterios) === e.total);
+      const etapa = etapaActiva(ingreso);
+      const c = categoria(resCat);
+      const formula = `Nota de categoría = Jurado × ${pct(op.pesoJurado)} + Público × ${pct(1 - op.pesoJurado)}`
+        + (op.barraAplicada ? ` · Final = Categoría × ${pct(1 - op.pesoBarra)} + Barra × ${pct(op.pesoBarra)}` : ' · Final = Nota de categoría (Barra no aplicada)');
+      const ejemplo = filas.find((f) => f.nJurado);
+
+      box.innerHTML = `
+        <div class="card p-5">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div><h2 class="font-display text-2xl">Resultados</h2>
+              <p class="text-xs text-white/50 mt-1">${oficial ? '✓ Resultados oficiales (cierre irreversible)' : 'Provisional: se actualiza en vivo hasta el cierre oficial'}
+                ${etapa ? ` · Activa: ${esc(categoria(etapa.categoria).nombre)}, ciclo ${Number(etapa.ciclo)}` : ''}</p></div>
+            <span class="badge ${oficial ? 'badge-confirmado' : 'badge-pendiente'}">${oficial ? 'Oficial' : 'En vivo'}</span>
+          </div>
+          <div class="grid grid-cols-3 gap-2 mt-4">${ORDEN_INGRESO.map(({ categoria: id }) => `
+            <button data-rcat="${id}" class="rounded-xl border py-2.5 text-sm transition ${resCat === id ? 'border-oro bg-oro/15 text-oro2 font-semibold' : 'border-white/15 text-white/70'}">${categoria(id).icono} ${esc(categoria(id).nombre)}</button>`).join('')}
+          </div>
+          <div class="flex flex-wrap gap-2 mt-3">${[[0, 'Ambos ciclos'], [1, 'Ciclo 1'], [2, 'Ciclo 2']].map(([n, txt]) => `
+            <button data-rciclo="${n}" class="chip ${resCiclo === n ? '!border-oro !text-oro2 !bg-oro/10' : ''}">${txt}</button>`).join('')}
+          </div>
+          <div class="grid grid-cols-3 gap-3 mt-4 text-center">
+            <div class="card p-3"><p class="text-[10px] uppercase tracking-widest text-white/45">Evaluaciones de jurado</p>
+              <p class="font-display text-2xl text-oro">${hechas}<span class="text-sm text-white/40"> / ${esperadas}</span></p></div>
+            <div class="card p-3"><p class="text-[10px] uppercase tracking-widest text-white/45">Votos del público</p>
+              <p class="font-display text-2xl">${totalVotosCat}</p></div>
+            <div class="card p-3"><p class="text-[10px] uppercase tracking-widest text-white/45">Barra (3 momentos)</p>
+              <p class="font-display text-2xl">${barraValidas.length}<span class="text-sm text-white/40"> / ${carrerasConf.length * 3 * js.length}</span></p></div>
+          </div>
+        </div>
+
+        <div class="card p-5">
+          <h3 class="font-display text-xl">⚖️ Jurado · ${c.icono} ${esc(c.nombre)} <span class="text-sm text-white/45">(formulario oficial, /${TOTAL_MAX})</span></h3>
+          <div class="tabla-scroll mt-3"><table class="tabla-res">
+            <thead><tr><th>Ciclo</th><th>Participante</th><th>Carrera</th>${js.map((j) => `<th class="num">${esc(j.nombre)}</th>`).join('')}<th class="num">Promedio</th></tr></thead>
+            <tbody>${lista.map((p) => {
+              const f = filaDe.get(p.id), entro = ingresaron.has(p.id);
+              return `<tr><td>${Number(p.slot)}</td><td>${esc(p.nombre)}</td><td>${esc(p.carrera)}</td>
+                ${js.map((j) => { const x = calDe.get(`${p.id}_${j.id}`);
+                  return `<td class="num ${x ? '' : 'celda-falta'}" title="${x ? esc(x.observaciones || '') : entro ? 'Pendiente' : 'Aún no ingresa'}">${x ? x.total : entro ? 'pend.' : '·'}</td>`; }).join('')}
+                <td class="num"><b class="text-oro2">${f?.nJurado ? fmt2(f.juradoProm) : '—'}</b></td></tr>`;
+            }).join('') || `<tr><td colspan="${4 + js.length}" class="text-white/45">Sin participantes confirmados.</td></tr>`}</tbody></table></div>
+          ${pendientesPorJurado.some((j) => j.faltan.length) ? `<div class="mt-3 text-xs text-amber-300 space-y-1">${pendientesPorJurado.filter((j) => j.faltan.length)
+            .map((j) => `<p>⏳ ${esc(j.nombre)}: faltan ${j.faltan.length} (${j.faltan.map((p) => esc(p.nombre)).join(', ')})</p>`).join('')}</div>`
+            : esperadas ? '<p class="mt-3 text-xs celda-ok">✓ Todos los jurados evaluaron a quienes ya ingresaron.</p>' : ''}
+          <details class="mt-3"><summary class="text-xs text-white/50 cursor-pointer">Ver detalle por criterio y observaciones</summary>
+            <div class="tabla-scroll mt-2"><table class="tabla-res">
+              <thead><tr><th>Participante</th><th>Jurado</th>${FORMULARIOS[resCat].criterios.map((k) => `<th class="num" title="${esc(k.nombre)}">${esc(k.nombre.split(' ')[0])}</th>`).join('')}<th class="num">Total</th><th>${esc(FORMULARIOS[resCat].campo.etiqueta)}</th><th>Observaciones</th></tr></thead>
+              <tbody>${lista.flatMap((p) => js.map((j) => calDe.get(`${p.id}_${j.id}`)).filter(Boolean).map((x) => `<tr>
+                <td>${esc(p.nombre)}</td><td>${esc(x.juradoNombre)}</td>${FORMULARIOS[resCat].criterios.map((k) => `<td class="num">${Number(x.criterios[k.id])}</td>`).join('')}
+                <td class="num"><b>${x.total}</b></td><td>${esc(x.campo || '')}</td><td>${esc(x.observaciones || '')}</td></tr>`)).join('')
+                || '<tr><td colspan="10" class="text-white/45">Sin evaluaciones.</td></tr>'}</tbody></table></div></details>
+        </div>
+
+        <div class="card p-5">
+          <h3 class="font-display text-xl">🗳 Público · ${c.icono} ${esc(c.nombre)} <span class="text-sm text-white/45">(${op.modoVoto === 'ciclo' ? 'votos por ciclo' : 'voto final'})</span></h3>
+          <div class="tabla-scroll mt-3"><table class="tabla-res">
+            <thead><tr><th>Ciclo</th><th>Participante</th><th>Carrera</th><th class="num">Votos</th><th class="num">% de votos</th><th class="num">Puntaje /100</th></tr></thead>
+            <tbody>${lista.map((p) => { const f = filaDe.get(p.id);
+              return `<tr><td>${Number(p.slot)}</td><td>${esc(p.nombre)}</td><td>${esc(p.carrera)}</td><td class="num">${f?.votos ?? 0}</td>
+                <td class="num">${totalVotosCat ? fmt1(100 * (f?.votos || 0) / totalVotosCat) + ' %' : '—'}</td><td class="num">${fmt2(f?.publicoProm || 0)}</td></tr>`; }).join('')}</tbody></table></div>
+          <p class="text-[11px] text-white/45 mt-2">Puntaje del público = votos del participante ÷ votos del más votado de la categoría × 100.</p>
+        </div>
+
+        <div class="card p-5">
+          <h3 class="font-display text-xl">🏆 Consolidado · ${c.icono} ${esc(c.nombre)}</h3>
+          <p class="text-xs text-white/60 mt-1">${esc(formula)}</p>
+          ${ejemplo ? `<p class="text-xs text-oro2 mt-1">Ej.: ${esc(ejemplo.nombre)}: jurado ${fmt2(ejemplo.juradoProm)} × ${pct(op.pesoJurado)} = ${fmt2(ejemplo.aporteJurado)} + público ${fmt2(ejemplo.publicoProm)} × ${pct(1 - op.pesoJurado)} = ${fmt2(ejemplo.aportePublico)} → ${fmt2(ejemplo.notaCategoria)}</p>` : ''}
+          <div class="tabla-scroll mt-3"><table class="tabla-res">
+            <thead><tr><th class="num">Puesto</th><th>Participante</th><th>Carrera</th><th class="num">Ciclo</th><th class="num">Jurado</th><th class="num">Aporte jurado</th>
+              <th class="num">Público</th><th class="num">Aporte público</th><th class="num">Nota categoría</th><th class="num">Barra</th><th class="num">Final</th></tr></thead>
+            <tbody>${filas.map((f) => `<tr class="${f.empate ? 'empate' : ''}">
+              <td class="num">${f.puesto ? `${f.puesto}°${f.empate ? ' (empate)' : ''}` : '—'}</td><td>${esc(f.nombre)}</td><td>${esc(f.carrera)}</td><td class="num">${Number(f.slot)}</td>
+              <td class="num">${fmt2(f.juradoProm)}</td><td class="num">${fmt2(f.aporteJurado ?? f.juradoProm * op.pesoJurado)}</td>
+              <td class="num">${fmt2(f.publicoProm)}</td><td class="num">${fmt2(f.aportePublico ?? f.publicoProm * (1 - op.pesoJurado))}</td>
+              <td class="num">${fmt2(f.notaCategoria ?? f.final)}</td><td class="num ${op.barraAplicada ? '' : 'celda-falta'}">${fmt2(f.barraProm ?? 0)}</td>
+              <td class="num"><b class="text-oro2">${fmt2(f.final)}</b></td></tr>`).join('') || '<tr><td colspan="11" class="text-white/45">Sin datos.</td></tr>'}</tbody></table></div>
+          ${filas.some((f) => f.empate) ? '<p class="text-[11px] text-amber-300 mt-2">Hay empates: el sistema no los desempata. Según el documento, el puesto lo define el jurado por deliberación.</p>' : ''}
+        </div>
+
+        <div class="card p-5">
+          <h3 class="font-display text-xl">📣 Barra por carrera <span class="text-sm text-white/45">(promedio de los 3 momentos, /${TOTAL_MAX})</span></h3>
+          <p class="text-xs text-white/55 mt-1">Premio aparte a la mejor Barra: no se suma a la nota de los participantes.
+            ${op.barraAplicada ? `<b class="text-amber-300">⚠️ Está aplicada (${pct(op.pesoBarra)}) en la nota de los participantes.</b>` : ''}</p>
+          <div class="tabla-scroll mt-3"><table class="tabla-res">
+            <thead><tr><th class="num">Puesto</th><th>Carrera</th>${[1, 2, 3].map((m) => `<th class="num">M${m} · ${esc(categoria(BARRA[m].categoria).nombre)}</th>`).join('')}<th class="num">Promedio</th></tr></thead>
+            <tbody>${rankingBarra(carrerasConf.map((i) => ({ id: i.id, carrera: i.carrera })), evalBarra).map((b) =>
+              `<tr class="${b.empate ? 'empate' : ''}"><td class="num">${b.puesto ? `${b.puesto}°${b.empate ? ' (empate)' : ''}` : '—'}</td><td>${esc(b.carrera)}</td>${[1, 2, 3].map((m) => `<td class="num ${b.momentos[m].jurados ? '' : 'celda-falta'}">${b.momentos[m].jurados ? `${fmt2(b.momentos[m].promedio)} <span class="text-white/40">(${b.momentos[m].jurados})</span>` : 'pend.'}</td>`).join('')}
+                <td class="num"><b class="${b.completa ? 'text-oro2' : 'text-amber-300'}">${fmt2(b.promedio)}</b></td></tr>`).join('') || '<tr><td colspan="6" class="text-white/45">Sin carreras confirmadas.</td></tr>'}</tbody></table></div>
+          <p class="text-[11px] text-white/45 mt-2">Entre paréntesis: jurados que evaluaron ese momento. Un momento sin evaluar cuenta 0 en el promedio.</p>
+          <details class="mt-3"><summary class="text-xs text-white/50 cursor-pointer">Ver evaluaciones de barra por jurado</summary>
+            <div class="tabla-scroll mt-2"><table class="tabla-res">
+              <thead><tr><th>Carrera</th><th class="num">Momento</th><th>Jurado</th><th>Sector</th><th class="num">Total</th><th>Observaciones</th></tr></thead>
+              <tbody>${[...barraValidas].sort((a, b) => a.carrera.localeCompare(b.carrera) || a.momento - b.momento).map((e) => `<tr>
+                <td>${esc(e.carrera)}</td><td class="num">${Number(e.momento)}</td><td>${esc(e.juradoNombre)}</td><td>${esc(e.sector || '')}</td>
+                <td class="num"><b>${e.total}</b></td><td>${esc(e.observaciones || '')}</td></tr>`).join('') || '<tr><td colspan="6" class="text-white/45">Sin evaluaciones de barra.</td></tr>'}</tbody></table></div></details>
+        </div>`;
+      $$('[data-rcat]').forEach((b) => (b.onclick = () => { resCat = b.dataset.rcat; pintarResultados(); }));
+      $$('[data-rciclo]').forEach((b) => (b.onclick = () => { resCiclo = Number(b.dataset.rciclo); pintarResultados(); }));
+    }
 
     // ---------------- INSCRIPCIONES ----------------
     function pintarInscripciones() {
@@ -981,10 +1318,32 @@
         return ps.length ? ps.map((p) => [...base, categoria(p.categoria).nombre, p.nombre, p.presentacion, p.driveUrl]) : [base];
       }),
     ]);
-    $('#csvRes').onclick = () => csv('resultados-sfw2026.csv', [
-      ['Categoría', 'Puesto', 'Participante', 'Carrera', 'Prom. jurado', 'N° jurados', 'Puntaje público (0-10)', 'Votos del público', 'Nota final'],
-      ...CATEGORIAS.flatMap((c) => rankingPorCategoria()[c.id]
-        .map((r) => [c.nombre, r.empate ? `${r.puesto} (empate)` : r.puesto ?? 'Sin puntuación', r.nombre, r.carrera, fmtNum(r.juradoProm, 2), r.nJurado, fmtNum(r.publicoProm, 2), r.votos, fmtNum(r.final, 3)])),
+    $('#csvRes').onclick = () => {
+      const op = opcionesResultado(oficial || evento);
+      csv('resultados-sfw2026.csv', [
+        ['Categoría', 'Puesto', 'Participante', 'Carrera', 'Ciclo', 'Prom. jurado /100', 'N° jurados', 'Votos del público',
+          'Puntaje público /100', `Aporte jurado (${Math.round(op.pesoJurado * 100)} %)`, `Aporte público (${Math.round((1 - op.pesoJurado) * 100)} %)`,
+          'Nota categoría', 'Barra /100', op.barraAplicada ? `Nota final (barra ${Math.round(op.pesoBarra * 100)} %)` : 'Nota final (sin barra)'],
+        ...CATEGORIAS.flatMap((c) => (rankingPorCategoria()[c.id] || [])
+          .map((r) => [c.nombre, r.empate ? `${r.puesto} (empate)` : r.puesto ?? 'Sin puntuación', r.nombre, r.carrera, r.slot,
+            fmtNum(r.juradoProm, 2), r.nJurado, r.votos, fmtNum(r.publicoProm, 2), fmtNum(r.aporteJurado ?? 0, 2),
+            fmtNum(r.aportePublico ?? 0, 2), fmtNum(r.notaCategoria ?? r.final, 2), fmtNum(r.barraProm ?? 0, 2), fmtNum(r.final, 3)])),
+      ]);
+    };
+    $('#csvJurado').onclick = () => csv('evaluaciones-jurado-sfw2026.csv', [
+      ['Categoría', 'Ciclo', 'Participante', 'Carrera', 'Jurado', 'Campo', 'Criterio 1', 'Criterio 2', 'Criterio 3', 'Criterio 4', 'Criterio 5', 'Total /100', 'Observaciones'],
+      ...calificaciones.filter(calificacionValida).map((x) => {
+        const p = participantes.find((q) => q.id === x.participanteId) || {};
+        const f = FORMULARIOS[x.categoria];
+        return [categoria(x.categoria).nombre, x.ciclo, p.nombre || x.participanteId, p.carrera || '', x.juradoNombre, x.campo || '',
+          ...f.criterios.map((k) => `${k.nombre}: ${x.criterios[k.id]}`), x.total, x.observaciones || ''];
+      }),
+    ]);
+    $('#csvBarra').onclick = () => csv('barra-sfw2026.csv', [
+      ['Carrera', 'Momento', 'Jurado', 'Sector', ...BARRA[1].criterios.map((k) => k.nombre), 'Total /100', 'Observaciones'],
+      ...evalBarra.filter((e) => BARRA[e.momento]).sort((a, b) => a.carrera.localeCompare(b.carrera) || a.momento - b.momento)
+        .map((e) => [e.carrera, `${e.momento} · ${categoria(BARRA[e.momento].categoria).nombre}`, e.juradoNombre, e.sector || '',
+          ...BARRA[e.momento].criterios.map((k) => e.criterios[k.id]), e.total, e.observaciones || '']),
     ]);
 
     const cargadas = new Set();
@@ -1023,14 +1382,15 @@
       return tarea;
     }
 
+    // Único publicador del contador de votos (cada 15 s). La pantalla solo lo lee.
     publicarConteoVotos(db, () => votacion);
 
     const err = (e) => toast(mensajeError(e), 'error');
-    const repintar = () => { pintarTabs(); pintarControl(); pintarInscripciones(); sincronizarCatalogo().catch(err); };
+    const repintar = () => { pintarTabs(); pintarControl(); pintarInscripciones(); pintarRegistro(); sincronizarCatalogo().catch(err); };
     escucharEvento((ev) => {
       evento = ev;
       if (!carrerasCargadas) { $('#txtCarreras').value = (ev.carreras || CARRERAS_DEFAULT).join('\n'); carrerasCargadas = true; }
-      pintarControl(); pintarUsuarios(); pintarInscripciones();
+      pintarControl(); pintarUsuarios(); pintarInscripciones(); pintarRegistro();
     });
     onSnapshot(collection(db, 'inscripciones'), (s) => { inscripciones = s.docs.map((d) => ({ ...d.data(), id: d.id })); cargadas.add('inscripciones'); repintar(); }, err);
     onSnapshot(collection(db, 'participantes'), (s) => { participantes = s.docs.map((d) => ({ ...d.data(), id: d.id })); cargadas.add('participantes'); repintar(); }, err);
@@ -1045,7 +1405,8 @@
       ingreso = s.exists() ? s.data() : null; ingresoCargado = true; pintarControl();
     }, { soloServidor: true });
     onSnapshot(refVotacion, (s) => { votacion = { categoria: null, candidatos: [], ...(s.exists() ? s.data() : {}) }; pintarControl(); }, err);
-    onSnapshot(collection(db, 'usuarios'), (s) => { usuarios = s.docs.map((d) => ({ id: d.id, ...d.data() })); pintarUsuarios(); }, err);
+    onSnapshot(collection(db, 'usuarios'), (s) => { usuarios = s.docs.map((d) => ({ id: d.id, ...d.data() })); pintarUsuarios(); pintarResultados(); }, err);
+    onSnapshot(collection(db, 'evaluacionesBarra'), (s) => { evalBarra = s.docs.map((d) => d.data()); refrescarControl(); }, err);
     onSnapshot(refResultados(db), (s) => { oficial = s.data() || null; pintarControl(); }, err);
     pintarTabs();
   </script>
